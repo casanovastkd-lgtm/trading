@@ -53,31 +53,27 @@ mostra dados reais assim que você o abre, em qualquer dispositivo.
   da zona do POI + 0,5×ATR) e a entrada é no meio da zona (50% — consequent
   encroachment).
 
-- **🚜 COLHEITADEIRA (auditor de decisão, zero clique):** reversão à média em
-  extremos de **1h** no BTC perpétuo. Dois gatilhos em candle **fechado** (mesma
-  escada/economia): **(1) EXTREMO** — RSI14 ≤18 + fechamento abaixo da
-  Bollinger(20, 2,6σ) = LONG (compra o pânico); RSI ≥82 + acima da superior =
-  SHORT; **(2) TOPO&FLUSH / FUNDO&RECOVERY** (padrão “foto”: **venda** da
-  euforia no candle de clímax após pernada impulsiva — e o espelho, compra do
-  pânico no fundo; corpo ≥1,2% e ≥1,6×ATR fechando na extrema, com limiares
-  relaxados quando o RSI está extremo ≥75/≤25, nova extrema de 12 candles e
-  RSI em spike/crash — dispara no fechamento do candle de clímax, antes da
-  queda/recuperação completar). O card “Leitura do
-  movimento” classifica o padrão ao vivo (pernada → flush → recuperação) e os
-  flushes históricos são marcados no gráfico. O app arma o **FAÇA ISSO** com a
-  escada retrocarregada (C1 base 10% · C2 −1,5% 17,5% · C3 −3,5% 27,5% · C4 −6%
-  45% da margem do ciclo, isolada 5x, quantidades no step 0,001) + disjuntor
-  STOP-MARKET a ±8,5% da base; o operador posiciona uma vez e confirma, e o app
-  **audita fills pelo toque de preço**, mantém médio/PnL e emite a diretiva
-  ("aguardando C3…" → "FECHAR TUDO no toque da EMA20"). Saídas: toque na
-  **EMA20(1h)** (ganho mín +0,05% s/ médio), **trailing** de overshoot
+- **🎯 CAÇADOR DE EXTREMOS (auditor de decisão, zero clique):** objetivo único —
+  pegar **picos de movimento e operar a reversão**. Um **Extremômetro**
+  multi-indicador sobre o candle **fechado de 1h** soma: RSI14 extremo,
+  fechamento além da Bollinger(20, 2,6σ)/z-score, stretch vs EMA20, pernada
+  impulsiva de 36h, candle de clímax, MACD exausto e volume de clímax.
+  **Sobrecompra ≥70 + RSI ≥75 → VENDA** (o trade da foto 📸); **sobrevenda
+  ≥70 + RSI ≤25 → COMPRA**. O padrão flush/clímax (TOPO&FLUSH/FUNDO&RECOVERY)
+  entra como contexto confirmado no ciclo, e os extremos históricos são
+  marcados no gráfico; o card “Extremômetro” mostra os dois scores e os
+  componentes ao vivo. A mecânica de execução segue a da COLHEITADEIRA:
+  escada retrocarregada (C1 base 10% · C2 ∓1,5% 17,5% · C3 ∓3,5% 27,5% · C4
+  ∓6% 45% da margem do ciclo, isolada 5x, step 0,001) + disjuntor STOP-MARKET
+  a ±8,5% da base; operador posiciona uma vez e confirma, e o app **audita
+  fills pelo toque de preço**, mantém médio/PnL e emite a diretiva. Saídas:
+  toque na **EMA20(1h)** (ganho mín +0,05% s/ médio), **trailing** de overshoot
   (+1,2% → recuo de 0,8%), disjuntor e **time stop de 72h**. Travas de
   reentrada: histerese RSI 40/60, cooldown 6h pós-disjuntor, guarda diária
-  −8% e bloqueio de cascata (|24h| > 12%). A métrica-mestra exibida de forma
-  contínua: **colheitas : disjuntores** (a tese vive acima de 4:1). O SMC do
-  gráfico (OB/FVG/BOS, score, multi-TF) continua como camada de *análise
-  auxiliar* do operador — a recomendação de trade é só da Colheitadeira.
-  Botão **⛶ Expandir** (ou dois cliques) para tela cheia.
+  −8% e bloqueio de cascata (|24h| > 12%). Métrica-mestra: **colheitas :
+  disjuntores** (>4:1). O SMC do gráfico (OB/FVG/BOS, score, multi-TF)
+  continua como camada de *análise auxiliar* do operador. Botão **⛶ Expandir**
+  (ou dois cliques) para tela cheia.
 
 ## 🚀 Deploy (GitHub Pages — grátis, 1 clique)
 

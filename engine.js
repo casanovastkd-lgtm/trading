@@ -809,6 +809,133 @@ function flushSignal(res) {
   };
 }
 
+
+// --------------------------------------------------------------------------
+// EXTREMÔMETRO — score multi-indicador de sobrecompra/sobrevenda (1h fechado)
+// Objetivo do app: pegar PICOS de movimento e operar a REVERSÃO.
+// Componentes (0-100 por lado): RSI extremo + posição vs Bollinger/z-score +
+// stretch vs EMA20 + pernada impulsiva (36h) + candle de clímax + MACD exausto
+// + volume de clímax. Gatilho SHORT: scoreOB ≥70 com RSI ≥75 e (rompeu a banda
+// superior OU z ≥2,2 OU stretch ≥1,2%). Espelho LONG simétrico.
+// --------------------------------------------------------------------------
+const EXTREMO_CFG = { TRIGGER_SCORE: 70, RSI_OB: 75, RSI_OS: 25, BB_MULT: 2.6 };
+function extremeIndicators(candles) {
+  const closes = candles.map(c => c.close);
+  return {
+    rsi: rsi(closes, 14),
+    bb: bollinger(closes, 20, EXTREMO_CFG.BB_MULT),
+    ema20: ema(closes, 20),
+    macd: macd(closes),
+    atr: atrSMA(candles, 14),
+  };
+}
+function extremeAt(candles, ind, i) {
+  const c = candles[i];
+  if (!c) return null;
+  const r = ind.rsi[i], ema20 = ind.ema20[i];
+  const bbU = ind.bb.upper[i], bbL = ind.bb.lower[i], bbMid = ind.bb.mid[i];
+  if (r == null || bbU == null || ema20 == null) return null;
+  const sd = (bbU - bbMid) / EXTREMO_CFG.BB_MULT;
+  const z = sd > 0 ? (c.close - bbMid) / sd : 0;
+  const atr = ind.atr[i] || 0;
+  const range = c.high - c.low;
+  let lo = Infinity, hi = -Infinity;
+  for (let j = Math.max(0, i - 36); j < i; j++) {
+    if (candles[j].low < lo) lo = candles[j].low;
+    if (candles[j].high > hi) hi = candles[j].high;
+  }
+  const legPct = lo > 0 && isFinite(hi) ? (hi / lo - 1) * 100 : 0;
+  const pos36 = hi > lo ? (c.close - lo) / (hi - lo) : 0.5;
+  let vSum = 0, vN = 0;
+  for (let j = Math.max(0, i - 20); j < i; j++) { vSum += candles[j].volume || 0; vN++; }
+  const volMult = vN && vSum > 0 ? (c.volume || 0) / (vSum / vN) : 0;
+  const hist = ind.macd ? ind.macd.hist[i] : null;
+  const histPrev = ind.macd && i > 0 ? ind.macd.hist[i - 1] : null;
+  let histMax24 = -Infinity, histMin24 = Infinity;
+  if (ind.macd) {
+    for (let j = Math.max(0, i - 24); j <= i; j++) {
+      const hv = ind.macd.hist[j] == null ? (j < i ? ind.macd.hist[j] : null) : ind.macd.hist[j];
+      if (hv != null) { histMax24 = Math.max(histMax24, hv); histMin24 = Math.min(histMin24, hv); }
+    }
+  }
+  const stretchUpPct = (c.close / ema20 - 1) * 100;
+  const stretchDnPct = (ema20 / Math.max(c.close, 1e-9) - 1) * 100;
+  const atrStretch = atr > 0 ? Math.abs(c.close - ema20) / atr : 0;
+  const legBase = legPct >= 4 ? 12 : legPct >= 3 ? 9 : legPct >= 2 ? 5 : 0;
+  // ---- SOBRECOMPRA (lado vendedor) ----
+  const obRsi = r >= 85 ? 30 : r >= 80 ? 24 : r >= 75 ? 16 : r >= 70 ? 8 : 0;
+  const obBb = c.close > bbU ? 24 : z >= 2.2 ? 18 : z >= 1.8 ? 10 : 0;
+  let obStretch = stretchUpPct >= 2.5 ? 16 : stretchUpPct >= 1.8 ? 12 : stretchUpPct >= 1.2 ? 7 : 0;
+  if (atrStretch >= 3.5) obStretch = Math.max(obStretch, 16); else if (atrStretch >= 3) obStretch = Math.max(obStretch, 10);
+  const obLeg = pos36 >= 0.75 ? legBase : pos36 >= 0.6 ? Math.round(legBase / 2) : 0;
+  const obClimax = atr > 0 && range >= 1.6 * atr && c.close > c.open && range > 0 && (c.high - c.close) / range <= 0.3 ? 10
+    : atr > 0 && range >= 1.3 * atr && c.close > c.open && range > 0 && (c.high - c.close) / range <= 0.3 ? 6 : 0;
+  const obMacd = hist != null && hist > 0 && histPrev != null && hist < histPrev ? 6
+    : hist != null && hist > 0 && hist >= histMax24 ? 4 : 0;
+  const obVol = volMult >= 2 ? 8 : volMult >= 1.5 ? 5 : 0;
+  const scoreOB = Math.min(100, obRsi + obBb + obStretch + obLeg + obClimax + obMacd + obVol);
+  const itemsOB = [
+    { label: `RSI14 ${r.toFixed(0)} (euforia ≥75)`, ok: r >= 75, pts: obRsi, max: 30 },
+    { label: c.close > bbU ? `Fechou ACIMA da Bollinger sup. ($${bbU.toFixed(0)})` : `Bollinger z-score ${z.toFixed(1)}σ`, ok: obBb >= 18, pts: obBb, max: 24 },
+    { label: `Stretch vs EMA20 +${stretchUpPct.toFixed(2)}%`, ok: obStretch >= 12, pts: obStretch, max: 16 },
+    { label: `Pernada de alta ${legPct.toFixed(1)}% (36h)`, ok: obLeg >= 9, pts: obLeg, max: 12 },
+    { label: 'Candle de clímax no topo', ok: obClimax >= 6, pts: obClimax, max: 10 },
+    { label: 'MACD exausto/rodando', ok: obMacd >= 6, pts: obMacd, max: 6 },
+    { label: `Volume de euforia (${volMult.toFixed(1)}×)`, ok: obVol >= 5, pts: obVol, max: 8 },
+  ];
+  // ---- SOBREVenda (lado comprador) ----
+  const osRsi = r <= 15 ? 30 : r <= 20 ? 24 : r <= 25 ? 16 : r <= 30 ? 8 : 0;
+  const osBb = c.close < bbL ? 24 : z <= -2.2 ? 18 : z <= -1.8 ? 10 : 0;
+  let osStretch = stretchDnPct >= 2.5 ? 16 : stretchDnPct >= 1.8 ? 12 : stretchDnPct >= 1.2 ? 7 : 0;
+  if (atrStretch >= 3.5) osStretch = Math.max(osStretch, 16); else if (atrStretch >= 3) osStretch = Math.max(osStretch, 10);
+  const osLeg = pos36 <= 0.25 ? legBase : pos36 <= 0.4 ? Math.round(legBase / 2) : 0;
+  const osClimax = atr > 0 && range >= 1.6 * atr && c.close < c.open && range > 0 && (c.close - c.low) / range <= 0.3 ? 10
+    : atr > 0 && range >= 1.3 * atr && c.close < c.open && range > 0 && (c.close - c.low) / range <= 0.3 ? 6 : 0;
+  const osMacd = hist != null && hist < 0 && histPrev != null && hist > histPrev ? 6
+    : hist != null && hist < 0 && hist <= histMin24 ? 4 : 0;
+  const osVol = volMult >= 2 ? 8 : volMult >= 1.5 ? 5 : 0;
+  const scoreOS = Math.min(100, osRsi + osBb + osStretch + osLeg + osClimax + osMacd + osVol);
+  const itemsOS = [
+    { label: `RSI14 ${r.toFixed(0)} (pânico ≤25)`, ok: r <= 25, pts: osRsi, max: 30 },
+    { label: c.close < bbL ? `Fechou ABAIXO da Bollinger inf. ($${bbL.toFixed(0)})` : `Bollinger z-score ${z.toFixed(1)}σ`, ok: osBb >= 18, pts: osBb, max: 24 },
+    { label: `Stretch vs EMA20 −${stretchDnPct.toFixed(2)}%`, ok: osStretch >= 12, pts: osStretch, max: 16 },
+    { label: `Pernada de baixa ${legPct.toFixed(1)}% (36h)`, ok: osLeg >= 9, pts: osLeg, max: 12 },
+    { label: 'Candle de capitulação no fundo', ok: osClimax >= 6, pts: osClimax, max: 10 },
+    { label: 'MACD exausto/virando', ok: osMacd >= 6, pts: osMacd, max: 6 },
+    { label: `Volume de pânico (${volMult.toFixed(1)}×)`, ok: osVol >= 5, pts: osVol, max: 8 },
+  ];
+  return {
+    time: c.time, close: c.close, rsi: r, z, ema20, bbUpper: bbU, bbLower: bbL,
+    stretchUpPct, stretchDnPct, legPct, pos36, volMult,
+    scoreOB, scoreOS, itemsOB, itemsOS,
+    triggerOB: scoreOB >= EXTREMO_CFG.TRIGGER_SCORE && r >= EXTREMO_CFG.RSI_OB &&
+      (c.close > bbU || z >= 2.2 || stretchUpPct >= 1.2),
+    triggerOS: scoreOS >= EXTREMO_CFG.TRIGGER_SCORE && r <= EXTREMO_CFG.RSI_OS &&
+      (c.close < bbL || z <= -2.2 || stretchDnPct >= 1.2),
+  };
+}
+function extremeSignal(res) {
+  if (!res || !res.candles || res.candles.length < 40) return null;
+  const candles = res.candles;
+  const e = extremeAt(candles, extremeIndicators(candles), candles.length - 1);
+  if (!e) return null;
+  if (e.triggerOB) return { dir: 'SHORT', close: e.close, rsi: e.rsi, source: 'EXTREMO', side: 'OB', score: e.scoreOB, items: e.itemsOB, z: e.z, stretchPct: e.stretchUpPct };
+  if (e.triggerOS) return { dir: 'LONG', close: e.close, rsi: e.rsi, source: 'EXTREMO', side: 'OS', score: e.scoreOS, items: e.itemsOS, z: e.z, stretchPct: e.stretchDnPct };
+  return null;
+}
+function detectExtremeEvents(candles) {
+  if (!candles || candles.length < 40) return [];
+  const ind = extremeIndicators(candles);
+  const out = [];
+  for (let i = 36; i < candles.length; i++) {
+    const e = extremeAt(candles, ind, i);
+    if (!e) continue;
+    if (e.triggerOB) out.push({ index: i, time: e.time, dir: 'SHORT', score: e.scoreOB, rsi: e.rsi, close: e.close });
+    else if (e.triggerOS) out.push({ index: i, time: e.time, dir: 'LONG', score: e.scoreOS, rsi: e.rsi, close: e.close });
+  }
+  return out;
+}
+
 // Exporta para testes em Node (inofensivo no navegador).
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
@@ -816,5 +943,7 @@ if (typeof module !== 'undefined' && module.exports) {
     macd, vwap, scoreSetup, multiTfAnalysis, pickNextTrade, ema, rsi, atr,
     bollinger, COLH, colheitaSignal, buildLadder, stepQty, ret24h,
     atrSMA, FLUSH_CFG, detectFlushes, latestFlushPattern, flushSignal,
+    EXTREMO_CFG, extremeIndicators, extremeAt, extremeSignal, detectExtremeEvents,
   };
 }
+
