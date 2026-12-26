@@ -740,10 +740,12 @@ function renderTiles(res) {
     `<span class="${chg >= 0 ? 'up-t' : 'down-t'}">${chg >= 0 ? '+' : ''}${chg.toFixed(2)}%</span>`;
   $('chartTitle').textContent = `${baseAsset(state.symbol)}/USDT · ${state.tf} · Binance`;
 }
-function renderVerdict(res, score) {
-  // Em 1h, este card lê o MOVIMENTO (flush & recover): pernada impulsiva →
-  // flush climático → recuperação. Nos demais TFs, diagnóstico SMC auxiliar.
-  // A decisão de trade continua sendo da Colheitadeira (card acima).
+function renderVerdict() {
+  // RECOMENDAÇÃO = decisão da Colheitadeira, travada no FECHAMENTO do candle
+  // 1h (Extremômetro). Este card lê ESSA decisão em QUALQUER timeframe do
+  // gráfico: trocar o TF da tela muda só a leitura visual (velas/SMC/tiles),
+  // NUNCA a recomendação. Fonte única: o ciclo ativo (se houver) e o
+  // Extremômetro computado em colheitaCycle (state.colhInfo.extreme).
   const card = $('verdictCard');
   card.classList.remove('is-long', 'is-short');
   const renderReasons = items => {
@@ -751,6 +753,7 @@ function renderVerdict(res, score) {
       `<li class="${it.ok ? 'ok' : 'no'}"><span class="ic">${it.ok ? '✓' : '✗'}</span><span>${it.label}</span>` +
       (it.pts != null ? `<span class="pts">${it.pts}/${it.max}</span>` : '') + `</li>`).join('');
   };
+  const gradeOf = v => v >= 85 ? 'A+' : v >= 70 ? 'A' : v >= 55 ? 'B' : v >= 35 ? 'C' : 'D';
   const setScore = (num, grade, val) => {
     $('scoreNum').textContent = num;
     $('scoreGrade').textContent = grade;
@@ -758,50 +761,60 @@ function renderVerdict(res, score) {
     fill.style.width = val + '%';
     fill.className = 'score-fill ' + (!val ? '' : val >= 70 ? 't-high' : val >= 45 ? 't-mid' : 't-low');
   };
-  if (state.tf === COLH_TF) {
-    // EXTREMÔMETRO: score multi-indicador do fechamento anterior (sobrecompra
-    // vs sobrevenda) — é o indicador-chefe da foto (RSI extremo + stretch +
-    // Bollinger + pernada + clímax + MACD + volume).
-    const closed = res.candles.slice(0, -1);
-    const ex = extremeAt(closed, extremeIndicators(closed), closed.length - 1);
-    const pat = ex ? latestFlushPattern(closed) : null;
-    if (!ex) {
-      $('verdictState').textContent = 'AGUARDAR';
-      $('verdictSub').textContent = 'Extremômetro coletando candles fechados…';
-      setScore('–', '—', 0);
-      renderReasons([]);
-      return;
-    }
-    const domOB = ex.scoreOB >= ex.scoreOS;
-    const domScore = domOB ? ex.scoreOB : ex.scoreOS;
-    const triggered = domOB ? ex.triggerOB : ex.triggerOS;
-    if (triggered) card.classList.add(domOB ? 'is-short' : 'is-long');
-    else if (domScore >= 55) card.classList.add(domOB ? 'is-short' : 'is-long');
-    $('verdictState').textContent = triggered
-      ? (domOB ? 'EXTREMO DE SOBRECOMPRA 🎯 VENDA' : 'EXTREMO DE SOBREVenda 🎯 COMPRA')
-      : domScore >= 55
-        ? (domOB ? 'ESTICADO P/ CIMA — quase lá' : 'ESTICADO P/ BAIXO — quase lá')
-        : 'ZONA NEUTRA';
+  const FIXED = ' · decisão no fechamento 1h — trocar o TF do gráfico não muda isto';
+  // 1) Ciclo ativo: o veredito É o ciclo (armado ou em auditoria), em qualquer TF.
+  const cyc = activeColheitaCycle();
+  if (cyc) {
+    card.classList.add(cyc.dir === 'LONG' ? 'is-long' : 'is-short');
+    const armed = cyc.status === 'ARMED';
+    $('verdictState').textContent = armed
+      ? `EXTREMO 🎯 ${cyc.dir === 'SHORT' ? 'VENDA' : 'COMPRA'} — FAÇA ISSO`
+      : `REVERSÃO ${cyc.dir} EM ANDAMENTO`;
+    const when = new Date(cyc.baseTime).toLocaleString('pt-BR', { day: '2-digit', hour: '2-digit', minute: '2-digit' });
     $('verdictSub').textContent =
-      `RSI ${ex.rsi.toFixed(0)} · Bollinger z ${ex.z >= 0 ? '+' : ''}${ex.z.toFixed(1)}σ · vs EMA20 ${domOB ? '+' : '−'}${(domOB ? ex.stretchUpPct : ex.stretchDnPct).toFixed(2)}% · pernada 36h ${ex.legPct.toFixed(1)}%` +
-      (triggered ? ' · 🎯 gatilho de REVERSÃO armado pela Colheitadeira'
-        : ` · faltam ${Math.max(0, EXTREMO_CFG.TRIGGER_SCORE - domScore)} pts p/ o gatilho de ${domOB ? 'venda' : 'compra'}`) +
-      (pat && pat.fresh ? ` · 📸 clímax/flush detectado (${pat.dir === 'UP' ? 'topo' : 'fundo'})` : '');
-    setScore(domScore, domScore >= 85 ? 'A+' : domScore >= 70 ? 'A' : domScore >= 55 ? 'B' : domScore >= 35 ? 'C' : 'D', domScore);
-    renderReasons(domOB ? ex.itemsOB : ex.itemsOS);
+      `gatilho ${when} · base $${fmtP(cyc.base)} · disjuntor $${fmtP(cyc.sl)} · camadas ${cycleFilledCount(cyc)}/4` + FIXED;
+    const sc = cyc.extremeScore != null ? cyc.extremeScore : 0;
+    setScore(sc || '–', sc ? gradeOf(sc) : '—', sc);
+    renderReasons([
+      { ok: true, label: `Origem: EXTREMO de ${cyc.extremeSide === 'OB' ? 'sobrecompra (venda 📸)' : cyc.extremeSide === 'OS' ? 'sobrevenda (compra)' : cyc.source || 'Colheitadeira'}`, pts: sc || null, max: sc ? 100 : null },
+      { ok: true, label: `RSI do fechamento 1h: ${cyc.triggerRsi != null ? cyc.triggerRsi.toFixed(0) : '—'}` },
+      { ok: true, label: `Base $${fmtP(cyc.base)} · disjuntor $${fmtP(cyc.sl)} (stop ±${COLH.SL_PCT}% da base)` },
+      { ok: cycleFilledCount(cyc) > 0, label: cycleFilledCount(cyc) > 0 ? `${cycleFilledCount(cyc)}/4 camadas preenchidas — auditoria ao vivo no card acima` : 'Nenhuma camada preenchida ainda — posicione as ordens (FAÇA ISSO)' },
+      ...(cyc.pattern ? [{ ok: true, label: `📸 Padrão ${cyc.pattern.dir === 'UP' ? 'TOPO&FLUSH (venda da euforia)' : 'FUNDO&RECOVERY (compra do pânico)'} — pernada ${cyc.pattern.legPct}%` }] : []),
+    ]);
     return;
   }
-  const p = res.plan;
-  if (p.valid) {
-    card.classList.add(p.direction === 'LONG' ? 'is-long' : 'is-short');
-    $('verdictState').textContent = p.direction;
-    $('verdictSub').textContent = `${p.poi_kind} · ${p.mode === 'NOW' ? 'na zona agora' : 'limite programada'} · leitura auxiliar do gráfico`;
-  } else {
-    $('verdictState').textContent = 'AGUARDAR';
-    $('verdictSub').textContent = p.boleta.replace('AGUARDAR — ', '');
+  // 2) Sem ciclo: o Extremômetro do último fechamento 1h, em qualquer TF.
+  let ex = state.colhInfo && state.colhInfo.extreme;
+  let pat = state.colhInfo ? state.colhInfo.flush : null;
+  if (!ex) {
+    const ref1h = state.bySymbol && state.bySymbol.BTCUSDT && state.bySymbol.BTCUSDT[COLH_TF];
+    const closed = ref1h ? ref1h.candles.slice(0, -1) : [];
+    if (closed.length > 40) { ex = extremeAt(closed, extremeIndicators(closed), closed.length - 1); pat = latestFlushPattern(closed); }
   }
-  setScore(score.valid ? score.score : '–', score.grade, score.valid ? score.score : 0);
-  renderReasons(score.items);
+  if (!ex) {
+    $('verdictState').textContent = 'AGUARDAR';
+    $('verdictSub').textContent = 'Extremômetro coletando candles fechados de 1h…' + FIXED;
+    setScore('–', '—', 0);
+    renderReasons([]);
+    return;
+  }
+  const domOB = ex.scoreOB >= ex.scoreOS;
+  const domScore = domOB ? ex.scoreOB : ex.scoreOS;
+  const triggered = domOB ? ex.triggerOB : ex.triggerOS;
+  if (triggered || domScore >= 55) card.classList.add(domOB ? 'is-short' : 'is-long');
+  $('verdictState').textContent = triggered
+    ? (domOB ? 'EXTREMO DE SOBRECOMPRA 🎯 VENDA' : 'EXTREMO DE SOBREVenda 🎯 COMPRA')
+    : domScore >= 55
+      ? (domOB ? 'ESTICADO P/ CIMA — quase lá' : 'ESTICADO P/ BAIXO — quase lá')
+      : 'ZONA NEUTRA';
+  $('verdictSub').textContent =
+    `RSI 1h ${ex.rsi.toFixed(0)} · Bollinger z ${ex.z >= 0 ? '+' : ''}${ex.z.toFixed(1)}σ · vs EMA20 ${domOB ? '+' : '−'}${(domOB ? ex.stretchUpPct : ex.stretchDnPct).toFixed(2)}% · pernada 36h ${ex.legPct.toFixed(1)}%` +
+    (triggered ? ' · 🎯 gatilho de REVERSÃO (aguardando guardas/FAÇA ISSO)'
+      : ` · faltam ${Math.max(0, EXTREMO_CFG.TRIGGER_SCORE - domScore)} pts p/ o gatilho de ${domOB ? 'venda' : 'compra'}`) +
+    (pat && pat.fresh ? ` · 📸 clímax/flush detectado (${pat.dir === 'UP' ? 'topo' : 'fundo'})` : '') + FIXED;
+  setScore(domScore, gradeOf(domScore), domScore);
+  renderReasons(domOB ? ex.itemsOB : ex.itemsOS);
 }
 function renderBoleta(res, score) {
   // Boleta = ordens da COLHEITADEIRA (FAÇA ISSO) quando há ciclo; sem ciclo,
@@ -812,7 +825,7 @@ function renderBoleta(res, score) {
     const info = state.colhInfo;
     const items = guardStatus(info);
     el.innerHTML = `<div class="wait-box">⏳ <b>AGUARDAR EXTREMO</b> — nenhum ciclo armado.` +
-      `<div class="mono" style="font-size:11.5px;margin-top:6px">Gatilho 1h fechado: RSI ≤${COLH.RSI_LONG} + abaixo da BB inf. (LONG) · RSI ≥${COLH.RSI_SHORT} + acima da sup. (SHORT)` +
+      `<div class="mono" style="font-size:11.5px;margin-top:6px">Gatilho 1h fechado (Extremômetro): sobrecompra ≥${EXTREMO_CFG.TRIGGER_SCORE} + RSI ≥${EXTREMO_CFG.RSI_OB} + esticamento/Bollinger → VENDA 📸 · sobrevenda espelhada → COMPRA` +
       (info && info.rsi != null ? `<br>Último fechamento: RSI ${info.rsi.toFixed(0)} · $${fmtP(info.close)} · BB $${fmtP(info.bbLower)}–$${fmtP(info.bbUpper)}` : '') +
       (info && info.extreme ? `<br>🎯 SOBRECOMPRA <b>${info.extreme.scoreOB}/100</b> · SOBREVenda ${info.extreme.scoreOS}/100` : '') +
       (info && info.flush ? `<br>📸 ${info.flush.dir === 'UP' ? `TOPO&FLUSH (venda): euforia ${info.flush.flushPct.toFixed(1)}% após pernada ${info.flush.legPct.toFixed(1)}%` : `Flush ${info.flush.flushPct.toFixed(1)}% após pernada ${info.flush.legPct.toFixed(1)}%`} — estágio <b>${info.flush.stage}</b> (score ${info.flush.score})` : '') +
@@ -963,16 +976,18 @@ function renderRisk(res) {
     $('rkLiq').textContent = '$' + fmtP(cyc.sl);
     return;
   }
-  // Sem ciclo preenchido: simulação declarada no preço atual do gráfico.
+  // Sem ciclo preenchido: simulação ancorada SEMPRE no 1h (TF em tela não
+  // pode virar a direção da simulação — a recomendação é do 1h fechado).
+  const ref1h = (state.bySymbol && state.bySymbol.BTCUSDT && state.bySymbol.BTCUSDT[COLH_TF]) || res;
   let entry, sl, dir;
-  entry = res.meta.last_close;
-  dir = res.trend === 'BAIXA' ? 'SHORT' : 'LONG';
-  const atr = res.meta.atr || entry * 0.005;
+  entry = ref1h.meta.last_close;
+  dir = ref1h.trend === 'BAIXA' ? 'SHORT' : 'LONG';
+  const atr = ref1h.meta.atr || entry * 0.005;
   sl = dir === 'LONG' ? entry - 1.5 * atr : entry + 1.5 * atr;
   const rc = riskCalculator(bal, rp, entry, sl, dir);
   $('riskNote').textContent = cyc
-    ? 'Ciclo armado aguardando preenchimento — simulação no preço atual do gráfico.'
-    : 'Simulação (sem ciclo da Colheitadeira): entrada no preço atual, SL = 1,5× ATR.';
+    ? `Ciclo ${cyc.dir} armado aguardando preenchimento — simulação ancorada no 1h (tendência ${ref1h.trend}).`
+    : `Simulação (sem ciclo): entrada no fechamento 1h, SL = 1,5× ATR(1h) — o TF do gráfico não interfere.`;
   $('rkRisk').textContent = fmtUsd(rc.riskUsdt);
   $('rkSize').textContent = rc.size ? rc.size.toLocaleString('en-US', { maximumFractionDigits: 6 }) : '—';
   $('rkNotional').textContent = fmtUsd(rc.notional);
@@ -1338,7 +1353,7 @@ async function load() {
 
     renderTicker(ticker);
     renderTiles(res);
-    renderVerdict(res, score);
+    renderVerdict(); // recomendação fixa do 1h — independente do TF do gráfico
     renderAuditor();
     renderBoleta(res, score);
     renderMulti(res, multi);
@@ -1577,6 +1592,7 @@ if (typeof module !== 'undefined' && module.exports) {
     zoneKeyOf, incZoneKey, limitTtl, loadStreak, saveStreak,
     loadColheita, saveColheita, activeColheitaCycle, colheitaCycle, confirmColheita, discardColheita,
     cycleAvg, cyclePnl, cycleFilledCount, nextDirective, ordersText, guardStatus, colheitaRatio, freshColhGuards,
+    renderVerdict, renderRisk,
     MIN_SCORE, UPGRADE_MARGIN, CONFIRM_EPOCHS, LIMIT_TTL, AUDIT_TFS, loadJournal, saveJournal, state,
   };
 }
