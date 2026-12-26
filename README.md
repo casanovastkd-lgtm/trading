@@ -41,7 +41,7 @@ mostra dados reais assim que você o abre, em qualquer dispositivo.
   `AGUARDAR` (zona já consumida/atravessada ou distante demais). Zonas que o
   preço já tocou e reagiu são descartadas — nada de "momento que já passou".
 - **Confluência multi-timeframe** automática (1h/4h/1d).
-- **Multi-ativo:** BTC, ETH, SOL, BNB, XRP e DOGE/USDT, com ticker 24h ao vivo.
+- **Foco BTC/USDT:** somente o gráfico BTC/USDT consta e é analisado (ticker 24h ao vivo) — sem seletor de outros ativos.
 - **Alertas:** auto-atualização configurável + notificação (toast, som e
   navegador) quando surge um setup válido com RR ≥ 1:2.
 - **📒 Diário de sinais:** registra os setups, acompanha TP1/TP2/SL nas velas
@@ -53,7 +53,7 @@ mostra dados reais assim que você o abre, em qualquer dispositivo.
   encroachment).
 
 - **🛡️ Auditor autônomo (zero clique):** a cada 20s (padrão) o app varre
-  **BTC/ETH/SOL × 15m/30m/1h/4h**, ranqueia por score e só "fala" quando um
+  **somente o BTC/USDT × 15m/30m/1h/4h**, ranqueia por score e só "fala" quando um
   cenário atinge o mínimo de qualidade (score ≥ 60). Estabilidade
   inteligente (sem "congelar"): as decisões usam **só velas fechadas** —
   nunca o tick intra-vela —, ordens limite exigem **confirmação em 2
