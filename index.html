@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>BTC Institutional Vision — Terminal SMC</title>
-  <meta name="description" content="Terminal de análise SMC para cripto: Order Blocks, FVG, liquidez, BOS/CHoCH, confluência multi-timeframe com score, alertas e diário com estatísticas. Sem IA, dados ao vivo da Binance." />
+  <meta name="description" content="Terminal de análise SMC para cripto: Order Blocks, FVG, liquidez, BOS/CHoCH, confluência multi-timeframe com score, decisão automática do próximo trade plotada no gráfico, alertas e diário com estatísticas. Sem IA, dados ao vivo da Binance." />
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230b0e11'/%3E%3Crect x='13' y='24' width='11' height='24' rx='2' fill='%230ecb81'/%3E%3Crect x='40' y='16' width='11' height='22' rx='2' fill='%23f6465d'/%3E%3C/svg%3E" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -106,10 +106,13 @@
   <!-- ============ CORPO ============ -->
   <main class="layout">
     <section class="chart-col">
-      <div class="card chart-card">
+      <div class="card chart-card" id="chartCard">
         <div class="chart-head">
           <div id="chartTitle" class="chart-title">BTC/USDT · 15m</div>
-          <div id="ohlcLegend" class="ohlc mono"></div>
+          <div class="chart-head-right">
+            <div id="ohlcLegend" class="ohlc mono"></div>
+            <button id="expandBtn" class="btn-mini" title="Expandir o gráfico em tela cheia (ou dois cliques no gráfico)">⛶ Expandir</button>
+          </div>
         </div>
         <div id="chart"></div>
         <div id="chartMsg" class="chart-msg" hidden></div>
@@ -130,10 +133,15 @@
     </section>
 
     <aside class="side">
+      <div class="card decision-card" id="decisionCard">
+        <div class="label" style="margin-bottom:8px">🎯 Próximo trade · decisão automática multi-timeframe</div>
+        <div class="muted">Analisando 5m · 15m · 30m · 1h · 4h…</div>
+      </div>
+
       <div class="card verdict-card" id="verdictCard">
         <div class="verdict-top">
           <div>
-            <div class="label">Veredito do modelo</div>
+            <div class="label">Veredito do gráfico atual</div>
             <div id="verdictState" class="verdict-state">AGUARDAR</div>
             <div id="verdictSub" class="verdict-sub">Aguardando análise…</div>
           </div>
@@ -181,7 +189,7 @@
           <button id="jrClear" class="btn-mini">Limpar</button>
         </div>
         <div id="jrStats" class="jr-stats"></div>
-        <div id="jrList"><div class="muted">Nenhum sinal registrado ainda. Setups válidos entram aqui automaticamente.</div></div>
+        <div id="jrList"><div class="muted">Nenhum sinal registrado ainda. O próximo trade decidido entra aqui automaticamente.</div></div>
       </div>
     </aside>
   </main>

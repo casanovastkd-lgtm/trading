@@ -1,11 +1,14 @@
 /*
  * app.js — BTC Institutional Vision · Terminal SMC
- * Gráfico TradingView (Lightweight Charts) + veredito com score de confluência,
- * boleta copiável, confluência multi-timeframe, calculadora de risco completa,
- * diário de sinais com estatísticas e alertas automáticos.
+ * Gráfico TradingView (Lightweight Charts) + decisão automática do próximo
+ * trade (varre 5m–4h, ranqueia por score e plota a operação completa),
+ * veredito com score de confluência, calculadora de risco, diário de sinais
+ * com estatísticas e alertas automáticos.
  */
 const TFS = ['1m', '5m', '15m', '30m', '1h', '4h', '1d'];
 const TF_MIN = { '1m': 1, '5m': 5, '15m': 15, '30m': 30, '1h': 60, '4h': 240, '1d': 1440 };
+const DECISION_TFS = ['5m', '15m', '30m', '1h', '4h'];
+const LADDER = ['1m', '5m', '15m', '30m', '1h', '4h', '1d'];
 const YELLOW = '#F0B90B', GREEN = '#0ecb81', RED = '#f6465d', PURPLE = '#b18cff';
 const PREF_KEY = 'biv_prefs_v1', JR_KEY = 'biv_journal_v1';
 
@@ -13,7 +16,8 @@ const state = {
   symbol: 'BTCUSDT', tf: '15m', swing: 5, limit: 300,
   overlays: { ob: true, fvg: true, liq: true, bos: true, ema: true, vwap: true },
   alertsOn: false, autoSec: 30, loading: false,
-  candles: [], result: null, multi: [], ticker: null, lastScore: null,
+  candles: [], result: null, results: {}, multi: [], ticker: null, lastScore: null,
+  decision: null, lastNotifyAt: 0,
   chart: null, series: {}, priceLines: [], lwReady: false, fitNext: true,
   prevPrice: null, audioCtx: null,
 };
@@ -166,9 +170,13 @@ function initChart() {
   if ('ResizeObserver' in window) {
     new ResizeObserver(es => {
       const r = es[0].contentRect;
-      if (r.width > 40 && r.height > 40) { try { chart.resize(Math.floor(r.width), Math.floor(r.height)); } catch (e) {} }
+      if (r.width > 40 && r.height > 40) {
+        try { chart.resize(Math.floor(r.width), Math.floor(r.height)); } catch (e) {}
+        drawTradeOverlay();
+      }
     }).observe(el);
   }
+  try { chart.timeScale().subscribeVisibleLogicalRangeChange(() => drawTradeOverlay()); } catch (e) {}
   state.chart = chart; state.series = S; state.lwReady = true;
 }
 function updateChart(res) {
@@ -203,7 +211,7 @@ function updateChart(res) {
     addLine(res.plan.entry, YELLOW, 'Entrada', LS.Solid);
     addLine(res.plan.sl, RED, 'SL', LS.Solid);
     addLine(res.plan.tp1, PURPLE, 'TP1', LS.Solid);
-    addLine(res.plan.tp2, GREEN, 'TP2', LS.Solid);
+    addLine(res.plan.tp2, GREEN, 'Gain', LS.Solid);
   }
   if (state.overlays.liq) {
     c.filter(k => k.liq).slice(-3).forEach(k =>
@@ -229,6 +237,84 @@ function updateChart(res) {
   S.candle.setMarkers(markers);
 
   if (state.fitNext) { try { state.chart.timeScale().fitContent(); } catch (e) {} state.fitNext = false; }
+  drawTradeOverlay();
+}
+
+/* ---------------- overlay: operação completa plotada ---------------- */
+let overlayCanvas = null, overlayCtx = null;
+function ensureOverlay() {
+  const wrap = $('chart');
+  if (!overlayCanvas) {
+    overlayCanvas = document.createElement('canvas');
+    overlayCanvas.className = 'chart-overlay';
+    wrap.appendChild(overlayCanvas);
+    overlayCtx = overlayCanvas.getContext('2d');
+  }
+}
+function drawTradeOverlay() {
+  try {
+    if (!state.lwReady || !state.chart || !state.series.candle) return;
+    ensureOverlay();
+    const wrap = $('chart');
+    const w = wrap.clientWidth, h = wrap.clientHeight;
+    if (w < 50 || h < 50) return;
+    const dpr = window.devicePixelRatio || 1;
+    if (overlayCanvas.width !== Math.round(w * dpr) || overlayCanvas.height !== Math.round(h * dpr)) {
+      overlayCanvas.width = Math.round(w * dpr);
+      overlayCanvas.height = Math.round(h * dpr);
+      overlayCanvas.style.width = w + 'px';
+      overlayCanvas.style.height = h + 'px';
+    }
+    const ctx = overlayCtx;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, w, h);
+    const dec = state.decision;
+    if (!dec || !dec.chosen || dec.chosen.tf !== state.tf) return;
+    const p = dec.chosen.plan;
+    const ps = state.series.candle.priceScale();
+    const yEntry = ps.priceToCoordinate(p.entry);
+    const ySL = ps.priceToCoordinate(p.sl);
+    const yTP1 = ps.priceToCoordinate(p.tp1);
+    const yTP2 = ps.priceToCoordinate(p.tp2);
+    if (yEntry == null || ySL == null || yTP2 == null) return;
+    let plotW = w - 70;
+    try { if (typeof ps.width === 'function' && ps.width() > 0) plotW = w - ps.width(); } catch (e) {}
+    const lastC = state.candles[state.candles.length - 1];
+    let x0 = lastC ? state.chart.timeScale().timeToCoordinate(Math.round(lastC.time / 1000)) : null;
+    if (x0 == null || isNaN(x0)) x0 = plotW - 300;
+    x0 = Math.max(8, Math.min(x0, Math.max(8, plotW - 220)));
+    const x1 = Math.max(x0 + 60, plotW - 8);
+    const yTopP = Math.min(yEntry, yTP2), yBotP = Math.max(yEntry, yTP2);
+    const yTopR = Math.min(yEntry, ySL), yBotR = Math.max(yEntry, ySL);
+    // Zonas: ganho (verde) e risco (vermelho)
+    ctx.fillStyle = 'rgba(14,203,129,0.13)';
+    ctx.fillRect(x0, yTopP, x1 - x0, Math.max(1, yBotP - yTopP));
+    ctx.fillStyle = 'rgba(246,70,93,0.13)';
+    ctx.fillRect(x0, yTopR, x1 - x0, Math.max(1, yBotR - yTopR));
+    ctx.setLineDash([5, 4]); ctx.lineWidth = 1;
+    ctx.strokeStyle = 'rgba(14,203,129,0.8)';
+    ctx.strokeRect(x0 + 0.5, yTopP + 0.5, Math.max(1, x1 - x0 - 1), Math.max(1, yBotP - yTopP - 1));
+    ctx.strokeStyle = 'rgba(246,70,93,0.8)';
+    ctx.strokeRect(x0 + 0.5, yTopR + 0.5, Math.max(1, x1 - x0 - 1), Math.max(1, yBotR - yTopR - 1));
+    if (yTP1 != null) {
+      ctx.strokeStyle = 'rgba(177,140,255,0.9)';
+      ctx.beginPath(); ctx.moveTo(x0, yTP1); ctx.lineTo(x1, yTP1); ctx.stroke();
+    }
+    ctx.setLineDash([]);
+    // Rótulos
+    ctx.font = '700 11px Inter, sans-serif';
+    const lab = (txt, x, y, color) => {
+      const tw = ctx.measureText(txt).width;
+      ctx.fillStyle = 'rgba(11,14,17,0.75)';
+      ctx.fillRect(x - 4, y - 11, tw + 8, 15);
+      ctx.fillStyle = color;
+      ctx.fillText(txt, x, y + 1);
+    };
+    lab('GAIN +' + Number(p.rr).toFixed(1) + 'R', x0 + 10, (yTopP + yBotP) / 2, '#0ecb81');
+    lab('STOP −1R', x0 + 10, (yTopR + yBotR) / 2, '#f6465d');
+    if (yTP1 != null) lab('TP1', x0 + 10, yTP1 - 6, '#b18cff');
+    lab((p.mode === 'NOW' ? 'ENTRADA $' : 'LIMITE $') + fmtP(p.entry), x0 + 10, yEntry - 8, '#F0B90B');
+  } catch (e) { /* o overlay nunca pode quebrar o terminal */ }
 }
 
 /* ---------------- renders ---------------- */
@@ -337,7 +423,7 @@ function renderBoleta(res, score) {
         ${lvl('Entrada', p.entry, YELLOW, (dist(p.entry) >= 0 ? '+' : '') + dist(p.entry).toFixed(2) + '%')}
         ${lvl('Stop Loss', p.sl, RED, (dist(p.sl) >= 0 ? '+' : '') + dist(p.sl).toFixed(2) + '%')}
         ${lvl('Take Profit 1', p.tp1, PURPLE, (dist(p.tp1) >= 0 ? '+' : '') + dist(p.tp1).toFixed(2) + '%')}
-        ${lvl('Take Profit 2', p.tp2, GREEN, (dist(p.tp2) >= 0 ? '+' : '') + dist(p.tp2).toFixed(2) + '%')}
+        ${lvl('Gain (TP2)', p.tp2, GREEN, (dist(p.tp2) >= 0 ? '+' : '') + dist(p.tp2).toFixed(2) + '%')}
       </div>
       <div class="plan-foot">
         <span>Risk/Reward <b class="rr mono">1:${p.rr.toFixed(2)}</b></span>
@@ -345,6 +431,47 @@ function renderBoleta(res, score) {
         <span>Score <b class="mono">${score.valid ? score.score + ' · ' + score.grade : '–'}</b></span>
       </div>
     </div>${notes}`;
+}
+function renderDecision(dec) {
+  const el = $('decisionCard');
+  if (!dec || !dec.chosen) {
+    const near = dec && dec.nearestMiss
+      ? `<div class="dec-near">⚠ Mais próximo: <b>${dec.nearestMiss.tf}</b> · ${dec.nearestMiss.kind} a ${dec.nearestMiss.distPct.toFixed(2)}% do preço (ainda não é um trade válido).</div>`
+      : '';
+    el.innerHTML =
+      `<div class="label" style="margin-bottom:8px">🎯 Próximo trade · decisão automática</div>
+       <div class="dec-wait">⏳ <b>AGUARDAR</b> — nenhum setup válido (RR ≥ 1:2) nos timeframes 5m–4h neste momento.${near}
+       <div class="dec-sub">A decisão é reavaliada a cada atualização — com os 🔔 Alertas ligados, você é avisado assim que houver um próximo trade.</div></div>`;
+    return;
+  }
+  const c = dec.chosen, p = c.plan;
+  const onChart = c.tf === state.tf;
+  const lvl = (label, val, color) =>
+    `<div class="plan-lvl"><div class="label" style="color:${color}">${label}</div>` +
+    `<div class="value mono">$${fmtP(val)}</div></div>`;
+  const others = dec.candidates.slice(1, 4)
+    .map(x => `${x.tf} ${x.plan.direction} · score ${x.score}`).join(' · ');
+  el.innerHTML =
+    `<div class="dec-head">
+       <div class="label">🎯 Próximo trade recomendado</div>
+       <span class="dec-tf mono">${c.tf}</span>
+     </div>
+     <div class="dec-main">
+       <span class="badge ${p.direction === 'LONG' ? 'badge-long' : 'badge-short'}">${p.direction}</span>
+       <span class="dec-mode ${p.mode === 'NOW' ? 'now' : 'limit'}">${p.mode === 'NOW' ? '⚡ ENTRADA AGORA — a mercado' : '🎯 PROGRAMADA — ordem limite'}</span>
+     </div>
+     <div class="dec-grid">
+       ${lvl('Entrada', p.entry, YELLOW)}
+       ${lvl('Stop Loss', p.sl, RED)}
+       ${lvl('TP1', p.tp1, PURPLE)}
+       ${lvl('Gain (TP2)', p.tp2, GREEN)}
+     </div>
+     <div class="dec-meta">Risco/Retorno <b class="mono" style="color:var(--yellow)">1:${p.rr.toFixed(2)}</b> · Score <b class="mono">${c.score} (${c.grade})</b> · ${p.mode === 'NOW' ? 'Preço atual dentro da zona' : 'A ' + Number(p.distPct || 0).toFixed(2) + '% do preço atual'} · ${onChart ? '<b style="color:var(--green)">Operação plotada no gráfico ✓</b>' : '<b>Toque em “Ver no gráfico” para plotar</b>'}</div>
+     <div class="dec-actions">
+       <button class="btn-mini" data-action="goto" data-tf="${c.tf}">📊 Ver no gráfico (${c.tf})</button>
+       <button class="btn-mini" data-action="copy">⎘ Copiar boleta</button>
+     </div>
+     ${others ? `<div class="dec-cands">Outros candidatos avaliados: ${others}</div>` : ''}`;
 }
 function renderMulti(res, multi) {
   const rows = [{ tf: state.tf, trend: res.trend, current: true }].concat(multi || []);
@@ -406,8 +533,13 @@ function renderRisk(res) {
   $('rkSizeLabel').textContent = `Tamanho (${baseAsset(state.symbol)})`;
   if (!res) return;
   let entry, sl, dir, sim = false;
-  if (res.plan.valid) { entry = res.plan.entry; sl = res.plan.sl; dir = res.plan.direction; }
-  else {
+  if (state.decision && state.decision.chosen) {
+    entry = state.decision.chosen.plan.entry;
+    sl = state.decision.chosen.plan.sl;
+    dir = state.decision.chosen.plan.direction;
+  } else if (res.plan.valid) {
+    entry = res.plan.entry; sl = res.plan.sl; dir = res.plan.direction;
+  } else {
     entry = res.meta.last_close;
     dir = res.trend === 'BAIXA' ? 'SHORT' : 'LONG';
     const atr = res.meta.atr || entry * 0.005;
@@ -416,8 +548,8 @@ function renderRisk(res) {
   }
   const rc = riskCalculator(bal, rp, entry, sl, dir);
   $('riskNote').textContent = sim
-    ? 'Simulação (sem setup válido): entrada no preço atual, SL = 1,5× ATR.'
-    : 'Aplicado à boleta atual.';
+    ? 'Simulação (sem trade decidido): entrada no preço atual, SL = 1,5× ATR.'
+    : 'Aplicado ao próximo trade decidido.';
   $('rkRisk').textContent = fmtUsd(rc.riskUsdt);
   $('rkSize').textContent = rc.size ? rc.size.toLocaleString('en-US', { maximumFractionDigits: 6 }) : '—';
   $('rkNotional').textContent = fmtUsd(rc.notional);
@@ -433,49 +565,54 @@ function loadJournal() {
 function saveJournal(j) {
   try { localStorage.setItem(JR_KEY, JSON.stringify(j.slice(-200))); } catch (e) {}
 }
-function addSignalIfNew(res, score) {
-  if (!res.plan.valid) return false;
-  const p = res.plan, last = res.candles[res.candles.length - 1];
-  const key = `${state.symbol}|${state.tf}|${p.direction}|${p.entry.toFixed(4)}|${last.time}`;
+function evaluateEntry(e, candles) {
+  if (e.status !== 'ACTIVE') return false;
+  const fut = candles.filter(k => k.time > e.candleTime);
+  if (!fut.length) return false;
+  const risk = Math.abs(e.entry - e.sl);
+  if (!risk) return false;
+  let changed = false;
+  const r1 = Math.abs(e.tp1 - e.entry) / risk, r2 = Math.abs(e.tp2 - e.entry) / risk;
+  const close = (status, R) => { e.status = status; e.achievedR = +R.toFixed(2); e.closedAt = Date.now(); changed = true; };
+  for (const k of fut) {
+    if (e.dir === 'LONG') {
+      if (k.low <= e.sl) { e.tp1Hit ? close('TP1', r1) : close('SL', -1); break; }
+      if (k.high >= e.tp2) { close('TP2', r2); break; }
+      if (k.high >= e.tp1 && !e.tp1Hit) { e.tp1Hit = true; changed = true; }
+    } else {
+      if (k.high >= e.sl) { e.tp1Hit ? close('TP1', r1) : close('SL', -1); break; }
+      if (k.low <= e.tp2) { close('TP2', r2); break; }
+      if (k.low <= e.tp1 && !e.tp1Hit) { e.tp1Hit = true; changed = true; }
+    }
+  }
+  if (e.status === 'ACTIVE' && fut.length > 240) close('EXPIRED', e.tp1Hit ? r1 : 0);
+  return changed;
+}
+function evaluateJournalMulti(byTf) {
+  const j = loadJournal();
+  let changed = false;
+  j.forEach(e => {
+    const r = byTf[e.tf];
+    if (r && evaluateEntry(e, r.candles)) changed = true;
+  });
+  if (changed) saveJournal(j);
+}
+function addDecisionSignal(dec) {
+  if (!dec || !dec.chosen) return false;
+  const c = dec.chosen, p = c.plan;
+  const last = c.res.candles[c.res.candles.length - 1];
+  const key = `${state.symbol}|${c.tf}|${p.direction}|${p.entry.toFixed(4)}|${last.time}`;
   const j = loadJournal();
   if (j.some(e => e.key === key)) return false;
   j.push({
-    key, symbol: state.symbol, tf: state.tf, dir: p.direction,
+    key, symbol: state.symbol, tf: c.tf, dir: p.direction,
     entry: p.entry, sl: p.sl, tp1: p.tp1, tp2: p.tp2, rr: p.rr,
-    score: score.valid ? score.score : 0, grade: score.grade, poi: p.poi_kind, mode: p.mode || 'LIMIT',
+    score: c.score, grade: c.grade, poi: p.poi_kind, mode: p.mode || 'LIMIT',
     createdAt: Date.now(), candleTime: last.time,
     status: 'ACTIVE', tp1Hit: false, achievedR: null, closedAt: null,
   });
   saveJournal(j);
   return true;
-}
-function evaluateJournal(res) {
-  const j = loadJournal();
-  let changed = false;
-  const now = Date.now();
-  j.forEach(e => {
-    if (e.symbol !== state.symbol || e.tf !== state.tf) return;
-    if (e.status !== 'ACTIVE') return;
-    const fut = res.candles.filter(k => k.time > e.candleTime);
-    if (!fut.length) return;
-    const risk = Math.abs(e.entry - e.sl);
-    if (!risk) return;
-    const r1 = Math.abs(e.tp1 - e.entry) / risk, r2 = Math.abs(e.tp2 - e.entry) / risk;
-    const close = (status, R) => { e.status = status; e.achievedR = +R.toFixed(2); e.closedAt = now; changed = true; };
-    for (const k of fut) {
-      if (e.dir === 'LONG') {
-        if (k.low <= e.sl) { e.tp1Hit ? close('TP1', r1) : close('SL', -1); break; }
-        if (k.high >= e.tp2) { close('TP2', r2); break; }
-        if (k.high >= e.tp1 && !e.tp1Hit) { e.tp1Hit = true; changed = true; }
-      } else {
-        if (k.high >= e.sl) { e.tp1Hit ? close('TP1', r1) : close('SL', -1); break; }
-        if (k.low <= e.tp2) { close('TP2', r2); break; }
-        if (k.low <= e.tp1 && !e.tp1Hit) { e.tp1Hit = true; changed = true; }
-      }
-    }
-    if (e.status === 'ACTIVE' && fut.length > 240) close('EXPIRED', e.tp1Hit ? r1 : 0);
-  });
-  if (changed) saveJournal(j);
 }
 function renderJournal() {
   const j = loadJournal();
@@ -490,7 +627,7 @@ function renderJournal() {
     `<span class="chip">Win rate <b class="${wr == null ? '' : wr >= 50 ? 'pos' : 'neg'}">${wr == null ? '—' : wr + '%'}</b></span>` +
     `<span class="chip">R médio <b class="${avgR == null ? '' : avgR > 0 ? 'pos' : 'neg'}">${avgR == null ? '—' : (avgR > 0 ? '+' : '') + avgR.toFixed(2)}</b></span>`;
   if (!j.length) {
-    $('jrList').innerHTML = '<div class="muted">Nenhum sinal registrado ainda. Setups válidos entram aqui automaticamente.</div>';
+    $('jrList').innerHTML = '<div class="muted">Nenhum sinal registrado ainda. O próximo trade decidido entra aqui automaticamente.</div>';
     return;
   }
   const pill = e => e.status === 'ACTIVE'
@@ -505,57 +642,77 @@ function renderJournal() {
     `${rTxt(e)}${pill(e)}</div>`).join('');
 }
 
-/* ---------------- alerta de novo sinal ---------------- */
-function notifySignal(res, score) {
-  const p = res.plan;
-  toast('Novo setup detectado',
-    `${state.symbol} ${state.tf} · ${p.direction} · ${p.mode === 'NOW' ? 'ENTRADA AGORA (a mercado)' : 'ordem limite programada'} · Score ${score.score} (${score.grade}) · ` +
-    `Entrada $${fmtP(p.entry)} · SL $${fmtP(p.sl)} · TP2 $${fmtP(p.tp2)}`,
+/* ---------------- alerta do próximo trade ---------------- */
+function notifyDecision(cand) {
+  const now = Date.now();
+  if (now - (state.lastNotifyAt || 0) < 90000) return; // cooldown anti-spam
+  state.lastNotifyAt = now;
+  const p = cand.plan;
+  toast('🎯 Próximo trade decidido',
+    `${state.symbol} · ${cand.tf} · ${p.direction} · ${p.mode === 'NOW' ? 'ENTRADA AGORA (a mercado)' : 'ordem limite programada'} · Score ${cand.score} (${cand.grade}) · ` +
+    `Entrada $${fmtP(p.entry)} · SL $${fmtP(p.sl)} · Gain $${fmtP(p.tp2)}`,
     p.direction === 'LONG' ? 'long' : 'short');
   if (state.alertsOn) {
     beep();
     if ('Notification' in window && Notification.permission === 'granted') {
       try {
-        new Notification('BTC Vision — novo setup', {
-          body: `${state.symbol} ${state.tf} ${p.direction} · Score ${score.score} · Entrada $${fmtP(p.entry)} · SL $${fmtP(p.sl)} · TP2 $${fmtP(p.tp2)}`,
+        new Notification('BTC Vision — próximo trade', {
+          body: `${state.symbol} ${cand.tf} ${p.direction} · ${p.mode === 'NOW' ? 'AGORA' : 'LIMITE'} · Score ${cand.score} · Entrada $${fmtP(p.entry)} · SL $${fmtP(p.sl)} · Gain $${fmtP(p.tp2)}`,
         });
       } catch (e) {}
     }
   }
 }
 
-/* ---------------- carregamento principal ---------------- */
+/* ---------------- carregamento principal (multi-timeframe) ---------------- */
 async function load() {
   if (state.loading) return;
   state.loading = true;
   document.body.classList.add('busy');
-  setStatus('Atualizando dados da Binance…');
+  setStatus('Analisando todos os timeframes na Binance…');
   try {
-    const [candles, ticker, multi] = await Promise.all([
-      fetchKlines(state.symbol, state.tf, state.limit),
+    const needTfs = [...new Set([state.tf, ...DECISION_TFS, '1h', '4h', '1d'])];
+    const fetchOne = async tf => {
+      try {
+        const c = await fetchKlines(state.symbol, tf, state.limit);
+        return [tf, analyze(c, tf, state.swing)];
+      } catch (e) { return [tf, null]; }
+    };
+    const [pairs, ticker] = await Promise.all([
+      Promise.all(needTfs.map(fetchOne)),
       fetchTicker24h(state.symbol).catch(() => null),
-      multiTfAnalysis(state.symbol, state.swing),
     ]);
-    const res = analyze(candles, state.tf, state.swing);
-    const score = scoreSetup(res, multi);
-    state.candles = candles; state.result = res; state.multi = multi;
-    state.ticker = ticker; state.lastScore = score;
+    const byTf = {};
+    pairs.forEach(([tf, r]) => { if (r) byTf[tf] = r; });
+    const res = byTf[state.tf];
+    if (!res) throw new Error('sem dados para o timeframe ' + state.tf + ' (tente novamente)');
+
+    const higherFor = tf => LADDER.slice(LADDER.indexOf(tf) + 1)
+      .map(t => byTf[t]).filter(Boolean)
+      .map(x => ({ tf: x.meta.tf, trend: x.trend }));
+    const decision = pickNextTrade(byTf, state.symbol);
+    const score = scoreSetup(res, higherFor(state.tf));
+    const multi = ['1h', '4h', '1d'].map(tf => ({ tf, trend: byTf[tf] ? byTf[tf].trend : '—' }));
+
+    state.candles = res.candles; state.results = byTf; state.result = res;
+    state.multi = multi; state.ticker = ticker; state.lastScore = score; state.decision = decision;
 
     renderTicker(ticker);
     renderTiles(res);
     renderVerdict(res, score);
+    renderDecision(decision);
     renderBoleta(res, score);
     renderMulti(res, multi);
     renderStruct(res);
     renderRisk(res);
     updateChart(res);
 
-    evaluateJournal(res);
-    const added = addSignalIfNew(res, score);
+    evaluateJournalMulti(byTf);
+    const added = addDecisionSignal(decision);
     renderJournal();
-    if (added) notifySignal(res, score);
+    if (added && decision.chosen) notifyDecision(decision.chosen);
 
-    setStatus(`Timeframe ${state.tf} · ${res.meta.limit} velas · atualizado às ${new Date().toLocaleTimeString('pt-BR')}`);
+    setStatus(`${state.symbol} · decisão: ${decision.chosen ? decision.chosen.tf + ' ' + decision.chosen.plan.direction + ' (score ' + decision.chosen.score + ')' : 'AGUARDAR'} · atualizado às ${new Date().toLocaleTimeString('pt-BR')}`);
     setConn(true);
   } catch (e) {
     setStatus('Falha ao obter dados da Binance: ' + e.message, true);
@@ -592,20 +749,19 @@ function startClock() {
   setInterval(tick, 1000);
 }
 
-/* ---------------- copiar boleta ---------------- */
-function copyPlan() {
-  const res = state.result;
-  if (!res || !res.plan.valid) return;
-  const p = res.plan, sc = state.lastScore;
-  const txt = [
-    `${state.symbol} · ${state.tf} · ${p.direction} (${p.poi_kind})`,
+/* ---------------- copiar boleta / navegação / expandir ---------------- */
+function planToText(symbol, tf, p, sc) {
+  return [
+    `${symbol} · ${tf} · ${p.direction} (${p.poi_kind})`,
     p.mode === 'NOW' ? 'Modo: ENTRADA AGORA (a mercado)' : `Modo: ordem limite em $${fmtP(p.entry)} (a ${(p.distPct || 0).toFixed(2)}% do preço)`,
     `Entrada: $${fmtP(p.entry)}`,
     `SL: $${fmtP(p.sl)}`,
     `TP1: $${fmtP(p.tp1)}`,
-    `TP2: $${fmtP(p.tp2)}`,
-    `RR: 1:${p.rr.toFixed(2)}${sc && sc.valid ? ` · Score ${sc.score} (${sc.grade})` : ''}`,
+    `Gain (TP2): $${fmtP(p.tp2)}`,
+    `RR: 1:${p.rr.toFixed(2)}${sc && sc.grade && sc.grade !== '—' ? ` · Score ${sc.score} (${sc.grade})` : ''}`,
   ].join('\n');
+}
+function copyText(txt) {
   if (navigator.clipboard && navigator.clipboard.writeText) {
     navigator.clipboard.writeText(txt)
       .then(() => toast('Boleta copiada', 'Cole no seu app de trading.', 'ok'))
@@ -614,13 +770,57 @@ function copyPlan() {
     toast('Boleta', txt.replace(/\n/g, ' · '), 'info');
   }
 }
+function copyPlan() {
+  const res = state.result;
+  if (!res || !res.plan.valid) return;
+  copyText(planToText(state.symbol, state.tf, res.plan, state.lastScore));
+}
+function setTf(tf) {
+  if (!TFS.includes(tf)) return;
+  state.tf = tf;
+  state.fitNext = true;
+  document.querySelectorAll('.tf-btn').forEach(b => b.classList.toggle('active', b.dataset.tf === tf));
+  savePrefs();
+  load();
+}
+function syncExpandBtn() {
+  const on = !!document.fullscreenElement || document.body.classList.contains('chart-focus');
+  const b = $('expandBtn');
+  if (b) b.textContent = on ? '⛶ Recolher' : '⛶ Expandir';
+}
+function toggleExpand() {
+  const card = $('chartCard');
+  if (document.fullscreenElement) {
+    if (document.exitFullscreen) document.exitFullscreen().catch(() => {});
+    document.body.classList.remove('chart-focus');
+    syncExpandBtn();
+    setTimeout(() => drawTradeOverlay(), 80);
+    return;
+  }
+  if (document.body.classList.contains('chart-focus')) {
+    document.body.classList.remove('chart-focus');
+    syncExpandBtn();
+    setTimeout(() => drawTradeOverlay(), 80);
+    return;
+  }
+  const fallback = () => {
+    document.body.classList.add('chart-focus');
+    syncExpandBtn();
+    setTimeout(() => drawTradeOverlay(), 80);
+  };
+  try {
+    if (card.requestFullscreen) {
+      const pr = card.requestFullscreen();
+      if (pr && pr.catch) pr.catch(fallback);
+    } else fallback();
+  } catch (e) { fallback(); }
+}
 
 /* ---------------- init ---------------- */
 window.addEventListener('DOMContentLoaded', () => {
   loadPrefs();
   const prefs = state._prefs || {};
 
-  // aplica preferências nos controles
   $('symbolSel').value = state.symbol;
   $('swingRange').value = state.swing;
   $('swingVal').textContent = state.swing;
@@ -632,18 +832,9 @@ window.addEventListener('DOMContentLoaded', () => {
   document.querySelectorAll('.tf-btn').forEach(b =>
     b.classList.toggle('active', b.dataset.tf === state.tf));
 
-  // timeframe
   document.querySelectorAll('.tf-btn').forEach(btn => {
-    btn.addEventListener('click', () => {
-      document.querySelectorAll('.tf-btn').forEach(b => b.classList.remove('active'));
-      btn.classList.add('active');
-      state.tf = btn.dataset.tf;
-      state.fitNext = true;
-      savePrefs();
-      load();
-    });
+    btn.addEventListener('click', () => setTf(btn.dataset.tf));
   });
-  // símbolo
   $('symbolSel').addEventListener('change', e => {
     state.symbol = e.target.value;
     state.fitNext = true;
@@ -651,7 +842,6 @@ window.addEventListener('DOMContentLoaded', () => {
     savePrefs();
     load();
   });
-  // overlays
   Object.entries(ovMap).forEach(([id, key]) => {
     $(id).addEventListener('change', e => {
       state.overlays[key] = e.target.checked;
@@ -659,19 +849,16 @@ window.addEventListener('DOMContentLoaded', () => {
       if (state.result) updateChart(state.result);
     });
   });
-  // swing
   $('swingRange').addEventListener('input', e => {
     state.swing = +e.target.value;
     $('swingVal').textContent = e.target.value;
   });
   $('swingRange').addEventListener('change', () => { savePrefs(); load(); });
-  // auto-refresh
   $('autoSel').addEventListener('change', e => {
     state.autoSec = +e.target.value;
     savePrefs();
     restartAuto();
   });
-  // alertas
   $('alertsBtn').addEventListener('click', async () => {
     state.alertsOn = !state.alertsOn;
     $('alertsBtn').classList.toggle('on', state.alertsOn);
@@ -680,7 +867,7 @@ window.addEventListener('DOMContentLoaded', () => {
         try { await Notification.requestPermission(); } catch (e) {}
       }
       beep();
-      toast('Alertas ativados', 'Você será avisado (toast + notificação + som) quando surgir um setup válido com RR ≥ 1:2.', 'ok');
+      toast('Alertas ativados', 'Você será avisado (toast + notificação + som) quando o motor decidir o próximo trade.', 'ok');
     } else {
       toast('Alertas desativados', 'Notificações sonoras desligadas.', 'info');
     }
@@ -694,6 +881,21 @@ window.addEventListener('DOMContentLoaded', () => {
     toast('Diário limpo', 'O histórico de sinais foi apagado deste navegador.', 'info');
   });
   $('boleta').addEventListener('click', e => { if (e.target.id === 'copyBtn') copyPlan(); });
+  $('decisionCard').addEventListener('click', e => {
+    const btn = e.target.closest && e.target.closest('[data-action]');
+    if (!btn) return;
+    if (btn.dataset.action === 'goto') setTf(btn.dataset.tf);
+    if (btn.dataset.action === 'copy') {
+      const c = state.decision && state.decision.chosen;
+      if (c) copyText(planToText(state.symbol, c.tf, c.plan, c));
+    }
+  });
+  $('expandBtn').addEventListener('click', toggleExpand);
+  $('chart').addEventListener('dblclick', toggleExpand);
+  document.addEventListener('fullscreenchange', () => {
+    syncExpandBtn();
+    setTimeout(() => drawTradeOverlay(), 80);
+  });
 
   renderJournal();
   startClock();
