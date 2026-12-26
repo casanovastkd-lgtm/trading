@@ -505,7 +505,7 @@ function ordersText(cyc) {
   const side = cyc.dir === 'LONG' ? 'compra' : 'venda';
   const lines = [
     `🚜 COLHEITADEIRA · BTC/USDT PERP (isolada ${COLH.LEVERAGE}x) · ${cyc.dir}`,
-    `Base/gatilho: $${fmtP(cyc.base)} · RSI ${cyc.triggerRsi != null ? cyc.triggerRsi.toFixed(0) : '—'} · origem: ${cyc.source === 'FLUSH' ? `FLUSH&RECOVER (pernada ${cyc.pattern ? cyc.pattern.legPct : '?'}% → flush ${cyc.pattern ? cyc.pattern.flushPct : '?'}%)` : 'EXTREMO RSI+Bollinger'} · margem do ciclo $${fmtP(cyc.marginTotal)}`,
+    `Base/gatilho: $${fmtP(cyc.base)} · RSI ${cyc.triggerRsi != null ? cyc.triggerRsi.toFixed(0) : '—'} · origem: ${cyc.source === 'FLUSH' ? (cyc.pattern && cyc.pattern.dir === 'UP' ? `TOPO&FLUSH 📸 venda da euforia (pernada ${cyc.pattern.legPct}% → topo ${cyc.pattern.flushPct}%)` : `FUNDO&RECOVERY compra do pânico (pernada ${cyc.pattern ? cyc.pattern.legPct : '?'}% → flush ${cyc.pattern ? cyc.pattern.flushPct : '?'}%)`) : 'EXTREMO RSI+Bollinger'} · margem do ciclo $${fmtP(cyc.marginTotal)}`,
     '',
   ];
   cyc.layers.forEach(l => {
@@ -641,7 +641,7 @@ function colheitaCycle(bySymbol, closedBySymbol, epochs, tickerPrice) {
         const nc = {
           key: `COLH|${sig.dir}|${lastClosed.time}`, symbol: 'BTCUSDT', tf: COLH_TF, dir: sig.dir,
           source: sig.source || 'EXTREMO',
-          pattern: sig.source === 'FLUSH' && fp ? { legPct: +fp.legPct.toFixed(2), flushPct: +fp.flushPct.toFixed(2), atrMult: +fp.atrMult.toFixed(1) } : null,
+          pattern: sig.source === 'FLUSH' && fp ? { dir: fp.dir, kind: fp.kind || null, legPct: +fp.legPct.toFixed(2), flushPct: +fp.flushPct.toFixed(2), atrMult: +fp.atrMult.toFixed(1) } : null,
           base: sig.close, baseTime: lastClosed.time, triggerRsi: sig.rsi,
           marginTotal: state.cycleMargin, leverage: COLH.LEVERAGE,
           layers: lad.layers, sl: lad.sl, fullAvg: lad.fullAvg, fullAvgPct: lad.fullAvgPct,
@@ -651,7 +651,9 @@ function colheitaCycle(bySymbol, closedBySymbol, epochs, tickerPrice) {
         col.cycles.push(nc);
         if (col.cycles.length > 200) col.cycles = col.cycles.slice(-200);
         saveColheita();
-        const msg = `BTC 1h ${sig.dir} · ${sig.source === 'FLUSH' ? `FLUSH&RECOVER (pernada ${fp ? fp.legPct.toFixed(1) : '?'}% → flush ${fp ? fp.flushPct.toFixed(1) : '?'}%)` : 'extremo RSI+Bollinger'} · base $${fmtP(sig.close)} · RSI ${sig.rsi != null ? sig.rsi.toFixed(0) : '—'} · disjuntor $${fmtP(lad.sl)} — veja o FAÇA ISSO.`;
+        const msg = `BTC 1h ${sig.dir} · ${sig.source === 'FLUSH'
+          ? (fp && fp.dir === 'UP' ? `TOPO&FLUSH 📸 venda da euforia (pernada ${fp.legPct.toFixed(1)}% → topo ${fp.flushPct.toFixed(1)}%)` : `FUNDO&RECOVERY compra do pânico (pernada ${fp ? fp.legPct.toFixed(1) : '?'}% → flush ${fp ? fp.flushPct.toFixed(1) : '?'}%)`)
+          : 'extremo RSI+Bollinger'} · base $${fmtP(sig.close)} · RSI ${sig.rsi != null ? sig.rsi.toFixed(0) : '—'} · disjuntor $${fmtP(lad.sl)} — veja o FAÇA ISSO.`;
         toast('🚜 COLHEITADEIRA — FAÇA ISSO', msg, sig.dir === 'LONG' ? 'long' : 'short');
         if (state.alertsOn) { beep(); notifyBrowser('Colheitadeira — sinal ' + sig.dir, msg); }
       } else {
@@ -768,27 +770,31 @@ function renderVerdict(res, score) {
     }
     const longFade = pat.dir === 'DOWN';
     if (pat.stage !== 'failed') card.classList.add(longFade ? 'is-long' : 'is-short');
+    const legLabel = pat.kind === 'CLIMAX_TOP' ? 'Pernada de alta → TOPO 📸'
+      : pat.kind === 'SPIKE' ? 'Pernada de baixa → spike de euforia'
+      : pat.kind === 'CAPITULATION' ? 'Pernada de baixa → fundo'
+      : 'Pernada de alta → flush';
     const stageTxt = pat.stage === 'flush'
-      ? (longFade ? 'FLUSH · COMPRA O PÂNICO' : 'FLUSH · VENDE A EUFORIA')
-      : pat.stage === 'recovering' ? 'RECUPERAÇÃO'
-      : pat.stage === 'recovered' ? 'RECUPERADO ✓'
+      ? (longFade ? 'FUNDO · COMPRA O PÂNICO' : 'TOPO · VENDE A EUFORIA 📸')
+      : pat.stage === 'recovering' ? (longFade ? 'RECUPERAÇÃO ↑' : 'QUEDA A FAVOR ↓')
+      : pat.stage === 'recovered' ? (longFade ? 'MEIO RECOMPRADO ✓' : 'MEIO VENDIDO ✓')
       : 'FLUSH FALHOU';
     $('verdictState').textContent = stageTxt;
     $('verdictSub').textContent =
-      `${longFade ? 'Pernada de alta' : 'Pernada de baixa'} ${pat.legPct.toFixed(1)}% → flush ${pat.flushPct.toFixed(1)}% (${pat.atrMult.toFixed(1)}×ATR)` +
+      `${legLabel} ${pat.legPct.toFixed(1)}% → ${pat.dir === 'UP' ? 'topo' : 'flush'} ${pat.flushPct.toFixed(1)}% (${pat.atrMult.toFixed(1)}×ATR)` +
       ` · ${pat.age === 0 ? 'acabou de fechar' : 'há ' + pat.age + ' candle(s)'}` +
-      (pat.stage === 'recovered' ? ' · preço recomprou o meio do corpo do flush' :
-       pat.stage === 'recovering' ? ' · segurando a extrema do flush' :
+      (pat.stage === 'recovered' ? (longFade ? ' · preço recomprou o meio do corpo do flush' : ' · preço devolveu o meio do corpo de euforia') :
+       pat.stage === 'recovering' ? (longFade ? ' · segurando a extrema do flush' : ' · extrema do topo segurando, caindo a favor') :
        pat.stage === 'failed' ? ' · fez nova extrema após o flush' : '');
     setScore(pat.score, pat.score >= 75 ? 'A+' : pat.score >= 60 ? 'A' : pat.score >= 45 ? 'B' : pat.score >= 30 ? 'C' : 'D', pat.score);
     renderReasons([
-      { ok: true, label: `${longFade ? 'Pernada de alta' : 'Pernada de baixa'} de ${pat.legPct.toFixed(1)}% nas 36h anteriores` },
+      { ok: true, label: `${legLabel} de ${pat.legPct.toFixed(1)}% nas 36h anteriores` },
       { ok: true, label: `Flush ${pat.flushPct.toFixed(1)}% (${pat.atrMult.toFixed(1)}×ATR), fechou na extrema` },
       { ok: pat.stage === 'recovering' || pat.stage === 'recovered',
         label: pat.stage === 'flush' ? 'Aguardando os próximos candles segurarem a extrema'
           : pat.stage === 'failed' ? 'Falhou: nova extrema depois do flush'
-          : pat.stage === 'recovered' ? 'Recuperou o meio do corpo do flush'
-          : 'Segurando a extrema do flush' },
+          : pat.stage === 'recovered' ? (longFade ? 'Recuperou o meio do corpo do flush' : 'Devolveu o meio do corpo de euforia (queda a favor)')
+          : (longFade ? 'Segurando a extrema do flush' : 'Extrema do topo segurando — caindo a favor') },
     ]);
     return;
   }
@@ -815,7 +821,7 @@ function renderBoleta(res, score) {
     el.innerHTML = `<div class="wait-box">⏳ <b>AGUARDAR EXTREMO</b> — nenhum ciclo armado.` +
       `<div class="mono" style="font-size:11.5px;margin-top:6px">Gatilho 1h fechado: RSI ≤${COLH.RSI_LONG} + abaixo da BB inf. (LONG) · RSI ≥${COLH.RSI_SHORT} + acima da sup. (SHORT)` +
       (info && info.rsi != null ? `<br>Último fechamento: RSI ${info.rsi.toFixed(0)} · $${fmtP(info.close)} · BB $${fmtP(info.bbLower)}–$${fmtP(info.bbUpper)}` : '') +
-      (info && info.flush ? `<br>📸 Flush ${info.flush.flushPct.toFixed(1)}% após pernada ${info.flush.legPct.toFixed(1)}% — estágio <b>${info.flush.stage}</b> (score ${info.flush.score})` : '') +
+      (info && info.flush ? `<br>📸 ${info.flush.dir === 'UP' ? `TOPO&FLUSH (venda): euforia ${info.flush.flushPct.toFixed(1)}% após pernada ${info.flush.legPct.toFixed(1)}%` : `Flush ${info.flush.flushPct.toFixed(1)}% após pernada ${info.flush.legPct.toFixed(1)}%`} — estágio <b>${info.flush.stage}</b> (score ${info.flush.score})` : '') +
       `</div><ul class="reasons" style="margin-top:8px">${items.map(it =>
         `<li class="${it.ok ? 'ok' : 'no'}"><span class="ic">${it.ok ? '✓' : '✗'}</span><span>${it.label}</span></li>`).join('')}</ul></div>`;
     return;
@@ -864,7 +870,7 @@ function renderAuditor() {
        <div class="dec-main">
          <span class="badge ${cyc.dir === 'LONG' ? 'badge-long' : 'badge-short'}">${cyc.dir}</span>
          <span class="dec-mode ${armed ? 'limit' : 'now'}">${armed ? '🎯 ARMAR ORDENS' : '🛰️ AUDITANDO'}</span>
-         <span class="muted" style="font-size:11.5px">gatilho ${since} · RSI ${cyc.triggerRsi != null ? cyc.triggerRsi.toFixed(0) : '—'} · margem $${fmtP(cyc.marginTotal)} (escada cheia: médio ${cyc.fullAvgPct >= 0 ? '+' : ''}${cyc.fullAvgPct.toFixed(2)}%)${cyc.source === 'FLUSH' && cyc.pattern ? ` · origem <b>FLUSH&RECOVER</b> (pernada ${cyc.pattern.legPct}% → flush ${cyc.pattern.flushPct}%)` : ''}</span>
+         <span class="muted" style="font-size:11.5px">gatilho ${since} · RSI ${cyc.triggerRsi != null ? cyc.triggerRsi.toFixed(0) : '—'} · margem $${fmtP(cyc.marginTotal)} (escada cheia: médio ${cyc.fullAvgPct >= 0 ? '+' : ''}${cyc.fullAvgPct.toFixed(2)}%)${cyc.source === 'FLUSH' && cyc.pattern ? ` · origem <b>${cyc.pattern.dir === 'UP' ? 'TOPO&FLUSH 📸 venda no topo' : 'FUNDO&RECOVERY compra no fundo'}</b> (pernada ${cyc.pattern.legPct}% → ${cyc.pattern.dir === 'UP' ? 'topo' : 'flush'} ${cyc.pattern.flushPct}%)` : ''}</span>
        </div>
        <div class="dec-grid">
          ${lvlMini('Base', cyc.base, YELLOW)}${lvlMini('Médio (preenchido)', avg != null ? avg : '—', '#4db3ff')}${lvlMini('Alvo EMA20', emaNow != null ? emaNow : '—', GREEN)}${lvlMini('Disjuntor', cyc.sl, RED)}
@@ -882,9 +888,9 @@ function renderAuditor() {
   const ratio = colheitaRatio();
   el.innerHTML =
     `<div class="label" style="margin-bottom:8px">🚜 COLHEITADEIRA · auditor em vigília (BTC perp 1h)</div>
-     <div class="dec-wait">⏳ <b>AGUARDANDO EXTREMO</b> — compra o pânico / vende a euforia, só no <b>fechamento</b> de candle 1h.
+     <div class="dec-wait">⏳ <b>AGUARDANDO O MOVIMENTO</b> — prioridade: <b>venda da euforia no topo</b> (padrão da foto) · espelho: compra do pânico no fundo, só no <b>fechamento</b> de candle 1h.
      ${info && info.rsi != null ? `<div class="dec-near mono">Último fechamento: RSI ${info.rsi.toFixed(0)} · fech. $${fmtP(info.close)} · BB $${fmtP(info.bbLower)}–$${fmtP(info.bbUpper)} · EMA20 $${fmtP(info.ema20)}${info.blocked ? ` · <b style="color:var(--yellow)">gatilho bloqueado: ${info.blocked}</b>` : ''}</div>` : ''}
-     ${info && info.flush ? `<div class="dec-near mono">📸 Padrão tipo foto: flush ${info.flush.flushPct.toFixed(1)}% após pernada de ${info.flush.legPct.toFixed(1)}% há ${info.flush.age} candle(s) — estágio <b>${info.flush.stage}</b> (score ${info.flush.score}/100)</div>` : `<div class="dec-sub">📸 Nenhum flush tipo foto nas últimas 30h — procurando pernada + flush climático.</div>`}
+     ${info && info.flush ? `<div class="dec-near mono">📸 Padrão tipo foto: ${info.flush.dir === 'UP' ? `<b>TOPO&FLUSH — VENDA</b>: euforia de ${info.flush.flushPct.toFixed(1)}% após pernada de ${info.flush.legPct.toFixed(1)}%` : `flush de capitulação ${info.flush.flushPct.toFixed(1)}% após pernada de ${info.flush.legPct.toFixed(1)}%`} há ${info.flush.age} candle(s) — estágio <b>${info.flush.stage}</b> (score ${info.flush.score}/100)</div>` : `<div class="dec-sub">📸 Nenhum topo/flush tipo foto nas últimas 30h — procurando pernada + clímax.</div>`}
      <div class="dec-sub">Métrica-mestra: colheitas : disjuntores = <b>${ratio.col} : ${ratio.dis}</b> (razão ${ratio.ratio} — a tese vive acima de 4:1). Quando disparar, o app mostra o <b>FAÇA ISSO</b> com preço e quantidade de cada camada; você posiciona uma vez e o auditor acompanha tudo.</div></div>`;
 }
 function renderMulti(res, multi) {

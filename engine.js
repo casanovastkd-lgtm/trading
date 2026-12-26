@@ -700,8 +700,8 @@ function detectFlushes(candles) {
     }
     const legPct = (hi / lo - 1) * 100;
     if (legPct < cfg.LEG_MIN_PCT) continue;
-    // O flush precisa fazer NOVA extrema (12 candles) — a vela de recuperação
-    // do evento em V não é um flush oposto novo.
+    // O flush/clímax precisa fazer NOVA extrema (12 candles) — a vela de
+    // recuperação do evento em V não é um flush oposto novo.
     let lo12 = Infinity, hi12 = -Infinity;
     for (let j = Math.max(0, f - 12); j < f; j++) {
       if (candles[j].low < lo12) lo12 = candles[j].low;
@@ -711,32 +711,54 @@ function detectFlushes(candles) {
     const echoOfLast = lastF && (f - lastF.index) <= 2;
     const r = rsiArr[f], rPrev = rsiArr[f - 1];
     const rangePct = range / c.close * 100;
-    // DOWN flush (capitulação) → fade LONG
+    const mid36 = (lo + hi) / 2;
+    // Limiares relaxam com RSI extremo (o candle de clímax da FOTO tem corpo
+    // moderado, mas RSI ~85: euforia exausta, não continuação saudável).
+    const relaxDown = r != null && r <= 25;
+    const relaxUp = r != null && r >= 75;
+    const bodyMin = relax => relax ? 0.8 : cfg.BODY_MIN_PCT;
+    const dispMin = relax => relax ? 0.8 : cfg.DISP_MIN_PCT;
+    const rangeMin = relax => relax ? 1.2 : cfg.RANGE_MIN_PCT;
+    const atrMin = relax => relax ? 1.3 : cfg.ATR_MULT_MIN;
+    // DOWN: flush de capitulação (fade LONG). Dois contextos:
+    //  - FLUSH_IN_UP: flush dentro/após pernada de alta (prev perto dos topos)
+    //  - CAPITULATION: fundo após pernada de baixa (prev perto das mínimas)
     const bodyDown = (c.open - c.close) / c.open * 100;
     const dispDown = (prev.close - c.close) / prev.close * 100;
     const rsiCrash = r != null && (r <= 45 || (rPrev != null && r - rPrev <= -15));
-    if (c.close < c.open && bodyDown >= cfg.BODY_MIN_PCT && dispDown >= cfg.DISP_MIN_PCT &&
-        rangePct >= cfg.RANGE_MIN_PCT && atrMult >= cfg.ATR_MULT_MIN &&
+    const downInUp = prev.close >= lo * 1.02;
+    const downCapit = prev.close <= hi * 0.98;
+    if (c.close < c.open && bodyDown >= bodyMin(relaxDown) && dispDown >= dispMin(relaxDown) &&
+        rangePct >= rangeMin(relaxDown) && atrMult >= atrMin(relaxDown) &&
         (c.close - c.low) / range <= cfg.CLOSE_EXTREME_FRAC &&
-        prev.close >= lo * 1.02 && rsiCrash && c.low < lo12 &&
+        (downInUp || downCapit) && rsiCrash && c.low < lo12 &&
         !(echoOfLast && lastF.dir === 'UP')) {
       out.push({
-        index: f, time: c.time, dir: 'DOWN', legPct, flushPct: bodyDown, dispPct: dispDown,
+        index: f, time: c.time, dir: 'DOWN',
+        kind: downCapit && prev.close < mid36 ? 'CAPITULATION' : 'FLUSH_IN_UP',
+        legPct, flushPct: bodyDown, dispPct: dispDown,
         rangePct, atrMult, rsi: r, open: c.open, high: c.high, low: c.low, close: c.close,
       });
       continue;
     }
-    // UP flush (euforia) → fade SHORT
+    // UP: clímax de euforia (fade SHORT — o trade da FOTO é a venda no topo).
+    //  - CLIMAX_TOP: candle de euforia fechando no HIGH após pernada de ALTA
+    //    (prev perto dos topos) — a seta vermelha da foto;
+    //  - SPIKE: spike de euforia após pernada de baixa (prev perto das mínimas).
     const bodyUp = (c.close - c.open) / c.open * 100;
     const dispUp = (c.close - prev.close) / prev.close * 100;
     const rsiSpike = r != null && (r >= 55 || (rPrev != null && r - rPrev >= 15));
-    if (c.close > c.open && bodyUp >= cfg.BODY_MIN_PCT && dispUp >= cfg.DISP_MIN_PCT &&
-        rangePct >= cfg.RANGE_MIN_PCT && atrMult >= cfg.ATR_MULT_MIN &&
+    const upClimaxTop = prev.close >= lo * 1.02;
+    const upSpike = prev.close <= hi * 0.98;
+    if (c.close > c.open && bodyUp >= bodyMin(relaxUp) && dispUp >= dispMin(relaxUp) &&
+        rangePct >= rangeMin(relaxUp) && atrMult >= atrMin(relaxUp) &&
         (c.high - c.close) / range <= cfg.CLOSE_EXTREME_FRAC &&
-        prev.close <= hi * 0.98 && rsiSpike && c.high > hi12 &&
+        (upClimaxTop || upSpike) && rsiSpike && c.high > hi12 &&
         !(echoOfLast && lastF.dir === 'DOWN')) {
       out.push({
-        index: f, time: c.time, dir: 'UP', legPct, flushPct: bodyUp, dispPct: dispUp,
+        index: f, time: c.time, dir: 'UP',
+        kind: upClimaxTop && prev.close > mid36 ? 'CLIMAX_TOP' : 'SPIKE',
+        legPct, flushPct: bodyUp, dispPct: dispUp,
         rangePct, atrMult, rsi: r, open: c.open, high: c.high, low: c.low, close: c.close,
       });
     }
