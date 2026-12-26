@@ -30,7 +30,16 @@ const state = {
   chart: null, series: {}, priceLines: [], lwReady: false, fitNext: true,
   prevPrice: null, audioCtx: null,
 };
-const $ = id => document.getElementById(id);
+// Acesso a elemento null-safe: se um ID não existir (ex.: versão de JS em
+// cache combinada com HTML novo), retorna um dummy inofensivo em vez de
+// lançar TypeError e matar a inicialização inteira.
+const _dummyEl = {
+  textContent: '', innerHTML: '', className: '', value: '', checked: false, hidden: false,
+  style: {}, dataset: {},
+  classList: { add() {}, remove() {}, toggle() {} },
+  appendChild() {}, remove() {}, addEventListener() {},
+};
+const $ = id => document.getElementById(id) || _dummyEl;
 
 /* ---------------- helpers ---------------- */
 function fmtP(v) {
@@ -968,6 +977,12 @@ function toggleExpand() {
 
 /* ---------------- init ---------------- */
 if (typeof window !== 'undefined') window.addEventListener('DOMContentLoaded', () => {
+  // Erros ficam VISÍVEIS na tela (nunca mais "dados sumiram" em silêncio).
+  window.addEventListener('error', e => {
+    try { setStatus('⚠️ Erro detectado: ' + (e.message || 'desconhecido') + ' — se os dados não carregarem, recarregue com Ctrl+F5.', true); } catch (_) {}
+  });
+  // Failsafe: garante o início do ciclo do auditor mesmo se algo na UI falhar.
+  setTimeout(() => { if (!state.result) load(); }, 4000);
   loadPrefs();
   const prefs = state._prefs || {};
 
