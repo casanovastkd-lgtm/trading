@@ -244,6 +244,14 @@ body.busy .btn-primary { opacity: .65; pointer-events: none; }
 .toast.long { border-left-color: var(--green); } .toast.short { border-left-color: var(--red); } .toast.ok { border-left-color: var(--yellow); }
 .toast.hide { opacity: 0; transform: translateX(12px); transition: all .3s; }
 @keyframes slideIn { from { opacity: 0; transform: translateX(18px); } to { opacity: 1; transform: none; } }
+/* ---------- Modo de entrada (AGORA vs PROGRAMADA) ---------- */
+.mode-line { display: flex; gap: 9px; align-items: flex-start; font-size: 12.5px; border-radius: 9px; padding: 10px 12px; margin-bottom: 12px; line-height: 1.5; }
+.mode-line.now { background: rgba(14,203,129,.1); border: 1px solid rgba(14,203,129,.45); color: #b7f4dd; }
+.mode-line.limit { background: rgba(240,185,11,.07); border: 1px solid rgba(240,185,11,.4); color: #f0d98c; }
+.mode-dot { width: 8px; height: 8px; border-radius: 50%; margin-top: 5px; flex-shrink: 0; background: currentColor; }
+.mode-line.now .mode-dot { background: var(--green); animation: pulse 1.8s infinite; }
+.mode-line.limit .mode-dot { background: var(--yellow); }
+
 .footer { color: var(--muted2); font-size: 11.5px; text-align: center; margin-top: 18px; padding-top: 13px; border-top: 1px solid var(--border-soft); line-height: 1.6; }
 
 /* ---------- Scrollbar ---------- */

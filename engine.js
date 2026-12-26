@@ -245,31 +245,59 @@ function detectTrend(candles) {
 // --------------------------------------------------------------------------
 // POI — entrada no meio da zona (consequent encroachment, 50%)
 // --------------------------------------------------------------------------
-function findPoi(candles, trend, maxDistPct = 0.03) {
-  const price = candles[candles.length - 1].close;
+function findPoi(candles, trend) {
+  const n = candles.length;
+  const last = candles[n - 1];
+  const price = last.close;
+  const atr = last.atr || price * 0.003;
   const cands = [];
+
+  // Estado da zona em relação ao preço AGORA:
+  //  - 'inside': preço dentro da zona (momento de entrada imediata)
+  //  - 'ahead' : preço ainda não chegou (aguardando pullback)
+  //  - 'reacted': preço já tocou a zona nas últimas 40 velas e já reagiu/saiu (momento passou)
+  //  - 'passed' : preço já atravessou a zona (consumida)
+  function zoneState(idx, top, bottom, dirSign) {
+    if (price >= bottom && price <= top) return 'inside';
+    let lastInside = -1;
+    for (let k = idx + 1; k < n; k++) {
+      if (candles[k].low <= top && candles[k].high >= bottom) lastInside = k;
+    }
+    const beyond = dirSign === 1 ? price > top + 0.5 * atr : price < bottom - 0.5 * atr;
+    if (lastInside >= 0 && n - 1 - lastInside < 40 && beyond) return 'reacted';
+    if (dirSign === 1 ? price < bottom : price > top) return 'passed';
+    return 'ahead';
+  }
+
+  function push(kind, dir, dirSign, idx, top, bottom) {
+    const st = zoneState(idx, top, bottom, dirSign);
+    if (st === 'reacted' || st === 'passed') return; // zona gasta: o momento já passou
+    const distZone = st === 'inside' ? 0 : Math.abs(price - (dirSign === 1 ? top : bottom));
+    cands.push({
+      direction: dir, kind, index: idx, state: st, distZone,
+      entry: (top + bottom) / 2, top, bottom,
+    });
+  }
+
   candles.forEach((c, idx) => {
     if (c.ob && !c.obMit) {
-      const mid = (c.obTop + c.obBottom) / 2;
-      if (trend === 'ALTA' && c.ob === 1 && c.obTop < price)
-        cands.push({ direction: 'LONG', kind: 'Order Block', index: idx, entry: mid, top: c.obTop, bottom: c.obBottom });
-      else if (trend === 'BAIXA' && c.ob === -1 && c.obBottom > price)
-        cands.push({ direction: 'SHORT', kind: 'Order Block', index: idx, entry: mid, top: c.obTop, bottom: c.obBottom });
+      if (trend === 'ALTA' && c.ob === 1) push('Order Block', 'LONG', 1, idx, c.obTop, c.obBottom);
+      else if (trend === 'BAIXA' && c.ob === -1) push('Order Block', 'SHORT', -1, idx, c.obTop, c.obBottom);
     }
     if (c.fvg && !c.fvgMit) {
-      const mid = (c.fvgTop + c.fvgBottom) / 2;
-      if (trend === 'ALTA' && c.fvg === 1 && c.fvgTop < price)
-        cands.push({ direction: 'LONG', kind: 'FVG', index: idx, entry: mid, top: c.fvgTop, bottom: c.fvgBottom });
-      else if (trend === 'BAIXA' && c.fvg === -1 && c.fvgBottom > price)
-        cands.push({ direction: 'SHORT', kind: 'FVG', index: idx, entry: mid, top: c.fvgTop, bottom: c.fvgBottom });
+      if (trend === 'ALTA' && c.fvg === 1) push('FVG', 'LONG', 1, idx, c.fvgTop, c.fvgBottom);
+      else if (trend === 'BAIXA' && c.fvg === -1) push('FVG', 'SHORT', -1, idx, c.fvgTop, c.fvgBottom);
     }
   });
+
   if (!cands.length) return null;
-  const near = cands.filter(c => Math.abs(c.entry - price) / price <= maxDistPct);
-  const pool = near.length ? near : cands;
-  pool.sort((a, b) =>
-    (a.kind === 'Order Block' ? 0 : 1) - (b.kind === 'Order Block' ? 0 : 1) || a.index - b.index);
-  return pool[pool.length - 1];
+  // Zona mais próxima do preço atual (dentro da zona = distância zero);
+  // desempate: Order Block antes de FVG; depois, a mais recente.
+  cands.sort((a, b) =>
+    a.distZone - b.distZone ||
+    (a.kind === 'Order Block' ? 0 : 1) - (b.kind === 'Order Block' ? 0 : 1) ||
+    b.index - a.index);
+  return cands[0];
 }
 
 // --------------------------------------------------------------------------
@@ -304,18 +332,36 @@ function buildPlan(candles, trend, poi) {
 
   if (!poi) {
     return { valid: false, direction: 'NONE',
-      boleta: 'AGUARDAR — Sem POI válido (Order Block/FVG) próximo ao preço na direção da tendência.' };
+      boleta: 'AGUARDAR — Sem POI ativo (Order Blocks/FVG já consumidos, atravessados ou distantes).' };
   }
-  const dir = poi.direction, entry = poi.entry;
-  if (dir === 'LONG' && entry >= price)
-    return { valid: false, direction: 'NONE', boleta: 'AGUARDAR — Preço já está abaixo do POI de compra (sem pullback).' };
-  if (dir === 'SHORT' && entry <= price)
-    return { valid: false, direction: 'NONE', boleta: 'AGUARDAR — Preço já está acima do POI de venda (sem pullback).' };
+  const dir = poi.direction;
+  const inZone = price >= poi.bottom && price <= poi.top;
+  let mode, entry;
+
+  if (inZone) {
+    // Preço DENTRO da zona agora → entrada imediata a mercado, no preço atual.
+    mode = 'NOW'; entry = price;
+  } else if (dir === 'LONG') {
+    if (price < poi.bottom)
+      return { valid: false, direction: 'NONE', boleta: 'AGUARDAR — POI de compra já foi atravessado (o momento passou).' };
+    mode = 'LIMIT'; entry = poi.entry;
+    const distPct = (price - entry) / price * 100;
+    if (price - entry > Math.max(3 * atr, price * 0.02))
+      return { valid: false, direction: 'NONE', boleta: `AGUARDAR — POI de compra a ${distPct.toFixed(2)}% do preço atual (distante demais para uma ordem limite útil).` };
+  } else {
+    if (price > poi.top)
+      return { valid: false, direction: 'NONE', boleta: 'AGUARDAR — POI de venda já foi atravessado (o momento passou).' };
+    mode = 'LIMIT'; entry = poi.entry;
+    const distPct = (entry - price) / price * 100;
+    if (entry - price > Math.max(3 * atr, price * 0.02))
+      return { valid: false, direction: 'NONE', boleta: `AGUARDAR — POI de venda a ${distPct.toFixed(2)}% do preço atual (distante demais para uma ordem limite útil).` };
+  }
 
   let sl, risk, tp1;
   if (dir === 'LONG') { sl = poi.bottom - atr * 0.5; risk = entry - sl; tp1 = entry + risk; }
   else { sl = poi.top + atr * 0.5; risk = sl - entry; tp1 = entry - risk; }
-  if (risk <= 0) return { valid: false, direction: 'NONE', boleta: 'AGUARDAR — Zona de interesse inválida (risco zero).' };
+  if (risk <= 0)
+    return { valid: false, direction: 'NONE', boleta: 'AGUARDAR — Zona de interesse inválida (risco zero).' };
 
   const target = findTarget(candles, dir, entry);
   let tp2, rr;
@@ -339,8 +385,11 @@ function buildPlan(candles, trend, poi) {
 
   const rPct = risk / entry;
   const lev = rPct < 0.003 ? '10x – 20x' : rPct < 0.006 ? '5x – 10x' : '5x';
+  const distPct = Math.abs(entry - price) / price * 100;
   return {
-    valid: true, direction: dir, order_type: 'Limite', entry, sl, tp1, tp2,
+    valid: true, direction: dir, order_type: mode === 'NOW' ? 'Mercado' : 'Limite',
+    mode, distPct: +distPct.toFixed(2),
+    entry, sl, tp1, tp2,
     rr: +rr.toFixed(2), leverage: lev, poi_kind: poi.kind, notes,
   };
 }
@@ -358,7 +407,7 @@ function scoreSetup(res, multi) {
 
   if (!plan.valid) {
     items.push({ label: trend === 'ALTA' ? 'Tendência de alta definida' : trend === 'BAIXA' ? 'Tendência de baixa definida' : 'Tendência indefinida (RANGE)', ok: trend !== 'RANGE' });
-    items.push({ label: poi ? `POI (${poi.kind}) a ${(distPoi * 100).toFixed(2)}% do preço` : 'Sem POI (Order Block/FVG) disponível', ok: !!poi && distPoi <= 0.03 });
+    items.push({ label: poi ? `POI (${poi.kind}) a ${(distPoi * 100).toFixed(2)}% do preço` : 'Sem POI ativo (zonas já consumidas ou distantes)', ok: !!poi && distPoi <= 0.03 });
     items.push({ label: 'BOS/CHoCH recente alinhado ao POI', ok: !!poi && ((poi.direction === 'LONG' && structDir === 1) || (poi.direction === 'SHORT' && structDir === -1)) });
     items.push({ label: 'Setup completo com RR ≥ 1:2', ok: false });
     return { valid: false, score: 0, grade: '—', items };

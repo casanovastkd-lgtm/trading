@@ -296,7 +296,7 @@ function renderVerdict(res, score) {
   if (p.valid) {
     card.classList.add(p.direction === 'LONG' ? 'is-long' : 'is-short');
     $('verdictState').textContent = p.direction;
-    $('verdictSub').textContent = `${p.poi_kind} · ${state.symbol} ${state.tf} · alavancagem ${p.leverage}`;
+    $('verdictSub').textContent = `${p.poi_kind} · ${p.mode === 'NOW' ? 'entrada agora (a mercado)' : 'ordem limite programada'} · alavancagem ${p.leverage}`;
   } else {
     $('verdictState').textContent = 'AGUARDAR';
     $('verdictSub').textContent = p.boleta.replace('AGUARDAR — ', '');
@@ -322,13 +322,17 @@ function renderBoleta(res, score) {
   const lvl = (label, val, color, sub) =>
     `<div class="plan-lvl"><div class="label" style="color:${color}">${label}</div>` +
     `<div class="value mono">$${fmtP(val)}</div><div class="sub mono">${sub}</div></div>`;
+  const modeLine = p.mode === 'NOW'
+    ? `<div class="mode-line now"><span class="mode-dot"></span><span><b>ENTRADA AGORA</b> — preço dentro da zona (${p.poi_kind}). Entrada <b>a mercado</b>, no preço atual.</span></div>`
+    : `<div class="mode-line limit"><span class="mode-dot"></span><span><b>ENTRADA PROGRAMADA</b> — ordem <b>limite</b> em $${fmtP(p.entry)} (${(p.distPct || 0).toFixed(2)}% do preço atual). Só executa se o preço voltar à zona.</span></div>`;
   el.innerHTML =
     `<div class="card plan-card ${p.direction === 'LONG' ? 'long' : 'short'}">
       <div class="plan-head">
         <span class="badge ${p.direction === 'LONG' ? 'badge-long' : 'badge-short'}">${p.direction}</span>
-        <span class="plan-meta">${state.symbol} · ${state.tf} · ${p.order_type} no ${p.poi_kind}</span>
+        <span class="plan-meta">${state.symbol} · ${state.tf} · ${p.poi_kind}</span>
         <button id="copyBtn" class="btn-mini" title="Copiar boleta como texto">⎘ Copiar</button>
       </div>
+      ${modeLine}
       <div class="plan-grid">
         ${lvl('Entrada', p.entry, YELLOW, (dist(p.entry) >= 0 ? '+' : '') + dist(p.entry).toFixed(2) + '%')}
         ${lvl('Stop Loss', p.sl, RED, (dist(p.sl) >= 0 ? '+' : '') + dist(p.sl).toFixed(2) + '%')}
@@ -438,7 +442,7 @@ function addSignalIfNew(res, score) {
   j.push({
     key, symbol: state.symbol, tf: state.tf, dir: p.direction,
     entry: p.entry, sl: p.sl, tp1: p.tp1, tp2: p.tp2, rr: p.rr,
-    score: score.valid ? score.score : 0, grade: score.grade, poi: p.poi_kind,
+    score: score.valid ? score.score : 0, grade: score.grade, poi: p.poi_kind, mode: p.mode || 'LIMIT',
     createdAt: Date.now(), candleTime: last.time,
     status: 'ACTIVE', tp1Hit: false, achievedR: null, closedAt: null,
   });
@@ -497,7 +501,7 @@ function renderJournal() {
   $('jrList').innerHTML = j.slice(-8).reverse().map(e =>
     `<div class="row-item"><span class="badge ${e.dir === 'LONG' ? 'badge-long' : 'badge-short'}" style="font-size:10.5px;padding:3px 8px">${e.dir === 'LONG' ? 'LONG' : 'SHORT'}</span>` +
     `<span class="grow"><span class="main mono" style="font-size:12px">${baseAsset(e.symbol)} · ${e.tf}</span>` +
-    `<div class="sub mono">E $${fmtP(e.entry)} → $${fmtP(e.tp2)} · score ${e.score} (${e.grade})</div></span>` +
+    `<div class="sub mono">E $${fmtP(e.entry)} → $${fmtP(e.tp2)} · score ${e.score} (${e.grade}) · ${e.mode === 'NOW' ? 'AGORA' : 'LIMITE'}</div></span>` +
     `${rTxt(e)}${pill(e)}</div>`).join('');
 }
 
@@ -505,7 +509,7 @@ function renderJournal() {
 function notifySignal(res, score) {
   const p = res.plan;
   toast('Novo setup detectado',
-    `${state.symbol} ${state.tf} · ${p.direction} · Score ${score.score} (${score.grade}) · ` +
+    `${state.symbol} ${state.tf} · ${p.direction} · ${p.mode === 'NOW' ? 'ENTRADA AGORA (a mercado)' : 'ordem limite programada'} · Score ${score.score} (${score.grade}) · ` +
     `Entrada $${fmtP(p.entry)} · SL $${fmtP(p.sl)} · TP2 $${fmtP(p.tp2)}`,
     p.direction === 'LONG' ? 'long' : 'short');
   if (state.alertsOn) {
@@ -595,6 +599,7 @@ function copyPlan() {
   const p = res.plan, sc = state.lastScore;
   const txt = [
     `${state.symbol} · ${state.tf} · ${p.direction} (${p.poi_kind})`,
+    p.mode === 'NOW' ? 'Modo: ENTRADA AGORA (a mercado)' : `Modo: ordem limite em $${fmtP(p.entry)} (a ${(p.distPct || 0).toFixed(2)}% do preço)`,
     `Entrada: $${fmtP(p.entry)}`,
     `SL: $${fmtP(p.sl)}`,
     `TP1: $${fmtP(p.tp1)}`,
