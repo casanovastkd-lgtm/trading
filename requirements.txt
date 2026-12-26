@@ -1,0 +1,8 @@
+# BTC Institutional Vision (Web, sem IA)
+# App 100% baseado em código — sem modelo de linguagem.
+streamlit~=1.69
+ccxt~=4.5
+smartmoneyconcepts~=0.0.27
+plotly~=7.3
+pandas~=3.1
+numpy~=2.4
