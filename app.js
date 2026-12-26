@@ -1,23 +1,30 @@
 /*
- * app.js — BTC Institutional Vision · Terminal SMC
- * Gráfico TradingView (Lightweight Charts) + decisão automática do próximo
- * trade (varre 5m–4h, ranqueia por score e plota a operação completa),
- * veredito com score de confluência, calculadora de risco, diário de sinais
- * com estatísticas e alertas automáticos.
+ * app.js — BTC Institutional Vision · Terminal SMC + AUDITOR autônomo
+ *
+ * Filosofia "auditor": o app trabalha sozinho (vigília contínua), só emite
+ * uma CHAMADA quando um cenário atinge qualidade mínima (score ≥ 60) e
+ * MANTÉM essa chamada congelada até o desfecho (TP/SL/preenchimento/expiry/
+ * invalidação) — oscilações de mercado NÃO trocam a recomendação
+ * (anti flip-flop por histerese). A chamada ativa é a MESMA registrada no
+ * diário de sinais, com níveis congelados, e é plotada no gráfico.
  */
 const TFS = ['1m', '5m', '15m', '30m', '1h', '4h', '1d'];
 const TF_MIN = { '1m': 1, '5m': 5, '15m': 15, '30m': 30, '1h': 60, '4h': 240, '1d': 1440 };
-const DECISION_TFS = ['5m', '15m', '30m', '1h', '4h'];
 const LADDER = ['1m', '5m', '15m', '30m', '1h', '4h', '1d'];
+const AUDIT_TFS = ['15m', '30m', '1h', '4h'];
+const AUDIT_BASE = ['BTCUSDT', 'ETHUSDT', 'SOLUSDT'];
+const MIN_SCORE = 60;        // qualidade mínima para virar chamada
+const UPGRADE_MARGIN = 15;   // vantagem mínima para substituir chamada não preenchida
 const YELLOW = '#F0B90B', GREEN = '#0ecb81', RED = '#f6465d', PURPLE = '#b18cff';
 const PREF_KEY = 'biv_prefs_v1', JR_KEY = 'biv_journal_v1';
 
 const state = {
   symbol: 'BTCUSDT', tf: '15m', swing: 5, limit: 300,
   overlays: { ob: true, fvg: true, liq: true, bos: true, ema: true, vwap: true },
-  alertsOn: false, autoSec: 30, loading: false,
-  candles: [], result: null, results: {}, multi: [], ticker: null, lastScore: null,
-  decision: null, lastNotifyAt: 0,
+  alertsOn: false, autoSec: 20, loading: false,
+  candles: [], result: null, results: {}, bySymbol: {}, multi: [], ticker: null, lastScore: null,
+  decision: null, incumbent: null, auditBest: null, auditCands: [], auditNearest: null,
+  lastNotifyAt: 0,
   chart: null, series: {}, priceLines: [], lwReady: false, fitNext: true,
   prevPrice: null, audioCtx: null,
 };
@@ -71,6 +78,13 @@ function beep() {
       o.start(t + d); o.stop(t + d + 0.15);
     });
   } catch (e) { /* sem áudio */ }
+}
+function notifyBrowser(title, body) {
+  try {
+    if (typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'granted') {
+      new Notification(title, { body });
+    }
+  } catch (e) {}
 }
 function ago(ts) {
   const s = Math.floor((Date.now() - ts) / 1000);
@@ -207,11 +221,17 @@ function updateChart(res) {
     const l = S.candle.createPriceLine({ price, color, lineWidth: 1, lineStyle: style, axisLabelVisible: axis !== false, title });
     state.priceLines.push(l);
   };
-  if (res.plan.valid) {
-    addLine(res.plan.entry, YELLOW, 'Entrada', LS.Solid);
-    addLine(res.plan.sl, RED, 'SL', LS.Solid);
-    addLine(res.plan.tp1, PURPLE, 'TP1', LS.Solid);
-    addLine(res.plan.tp2, GREEN, 'Gain', LS.Solid);
+  // Se há chamada ativa do auditor NESTE símbolo/TF, plotamos os níveis
+  // CONGELADOS dela (não os do plano instantâneo do gráfico).
+  const inc = state.incumbent;
+  const planLv = (inc && inc.symbol === state.symbol && inc.tf === state.tf)
+    ? { entry: inc.entry, sl: inc.sl, tp1: inc.tp1, tp2: inc.tp2 }
+    : (res.plan.valid ? res.plan : null);
+  if (planLv) {
+    addLine(planLv.entry, YELLOW, 'Entrada', LS.Solid);
+    addLine(planLv.sl, RED, 'SL', LS.Solid);
+    addLine(planLv.tp1, PURPLE, 'TP1', LS.Solid);
+    addLine(planLv.tp2, GREEN, 'Gain', LS.Solid);
   }
   if (state.overlays.liq) {
     c.filter(k => k.liq).slice(-3).forEach(k =>
@@ -240,7 +260,7 @@ function updateChart(res) {
   drawTradeOverlay();
 }
 
-/* ---------------- overlay: operação completa plotada ---------------- */
+/* ---------------- overlay: chamada ativa plotada ---------------- */
 let overlayCanvas = null, overlayCtx = null;
 function ensureOverlay() {
   const wrap = $('chart');
@@ -268,9 +288,9 @@ function drawTradeOverlay() {
     const ctx = overlayCtx;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, w, h);
-    const dec = state.decision;
-    if (!dec || !dec.chosen || dec.chosen.tf !== state.tf) return;
-    const p = dec.chosen.plan;
+    const inc = state.incumbent;
+    if (!inc || inc.symbol !== state.symbol || inc.tf !== state.tf) return;
+    const p = inc;
     const ps = state.series.candle.priceScale();
     const yEntry = ps.priceToCoordinate(p.entry);
     const ySL = ps.priceToCoordinate(p.sl);
@@ -286,7 +306,6 @@ function drawTradeOverlay() {
     const x1 = Math.max(x0 + 60, plotW - 8);
     const yTopP = Math.min(yEntry, yTP2), yBotP = Math.max(yEntry, yTP2);
     const yTopR = Math.min(yEntry, ySL), yBotR = Math.max(yEntry, ySL);
-    // Zonas: ganho (verde) e risco (vermelho)
     ctx.fillStyle = 'rgba(14,203,129,0.13)';
     ctx.fillRect(x0, yTopP, x1 - x0, Math.max(1, yBotP - yTopP));
     ctx.fillStyle = 'rgba(246,70,93,0.13)';
@@ -301,7 +320,6 @@ function drawTradeOverlay() {
       ctx.beginPath(); ctx.moveTo(x0, yTP1); ctx.lineTo(x1, yTP1); ctx.stroke();
     }
     ctx.setLineDash([]);
-    // Rótulos
     ctx.font = '700 11px Inter, sans-serif';
     const lab = (txt, x, y, color) => {
       const tw = ctx.measureText(txt).width;
@@ -432,46 +450,50 @@ function renderBoleta(res, score) {
       </div>
     </div>${notes}`;
 }
-function renderDecision(dec) {
+function lvlMini(label, val, color) {
+  return `<div class="plan-lvl"><div class="label" style="color:${color}">${label}</div>` +
+    `<div class="value mono">$${fmtP(val)}</div></div>`;
+}
+function renderAuditor() {
   const el = $('decisionCard');
-  if (!dec || !dec.chosen) {
-    const near = dec && dec.nearestMiss
-      ? `<div class="dec-near">⚠ Mais próximo: <b>${dec.nearestMiss.tf}</b> · ${dec.nearestMiss.kind} a ${dec.nearestMiss.distPct.toFixed(2)}% do preço (ainda não é um trade válido).</div>`
-      : '';
+  const pill = $('auditorPill');
+  const inc = state.incumbent;
+  if (inc) {
+    if (pill) { pill.className = 'auditor-pill call'; pill.textContent = `🛡️ AUDITOR · CHAMADA ATIVA ${baseAsset(inc.symbol)} ${inc.tf}`; }
+    const resT = state.bySymbol && state.bySymbol[inc.symbol] && state.bySymbol[inc.symbol][inc.tf];
+    const priceNow = resT ? resT.meta.last_close : null;
+    const riskD = Math.abs(inc.entry - inc.sl);
+    const curR = priceNow != null && riskD ? ((inc.dir === 'LONG' ? priceNow - inc.entry : inc.entry - priceNow) / riskD) : null;
+    const since = new Date(inc.createdAt).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+    const statusTxt = inc.filled
+      ? 'Posição em andamento — o auditor monitora TP/SL até o desfecho.'
+      : `Aguardando toque na zona · a ${priceNow != null ? (Math.abs(priceNow - inc.entry) / inc.entry * 100).toFixed(2) : '—'}% do preço atual.`;
     el.innerHTML =
-      `<div class="label" style="margin-bottom:8px">🎯 Próximo trade · decisão automática</div>
-       <div class="dec-wait">⏳ <b>AGUARDAR</b> — nenhum setup válido (RR ≥ 1:2) nos timeframes 5m–4h neste momento.${near}
-       <div class="dec-sub">A decisão é reavaliada a cada atualização — com os 🔔 Alertas ligados, você é avisado assim que houver um próximo trade.</div></div>`;
+      `<div class="dec-head"><div class="label">🛡️ Chamada ativa do auditor</div><span class="dec-tf mono">${baseAsset(inc.symbol)}/USDT · ${inc.tf}</span></div>
+       <div class="dec-main">
+         <span class="badge ${inc.dir === 'LONG' ? 'badge-long' : 'badge-short'}">${inc.dir}</span>
+         <span class="dec-mode ${inc.mode === 'NOW' ? 'now' : 'limit'}">${inc.mode === 'NOW' ? '⚡ AGORA' : '🎯 PROGRAMADA · limite'}</span>
+         <span class="muted" style="font-size:11.5px">desde ${since} · score ${inc.score} (${inc.grade})${inc.filled ? ' · <b style="color:var(--green)">preenchida</b>' : ''}</span>
+       </div>
+       <div class="dec-grid">
+         ${lvlMini('Entrada', inc.entry, YELLOW)}${lvlMini('Stop Loss', inc.sl, RED)}${lvlMini('TP1', inc.tp1, PURPLE)}${lvlMini('Gain (TP2)', inc.tp2, GREEN)}
+       </div>
+       <div class="dec-live">${statusTxt}${curR != null ? ` Agora: <b class="mono" style="color:${curR >= 0 ? 'var(--green)' : 'var(--red)'}">${curR >= 0 ? '+' : ''}${curR.toFixed(2)}R</b>.` : ''}
+       <br>🔒 Esta chamada fica <b>congelada até o desfecho</b> — o auditor não troca a recomendação por oscilações de mercado.</div>
+       <div class="dec-actions">
+         <button class="btn-mini" data-action="goto" data-symbol="${inc.symbol}" data-tf="${inc.tf}">📊 Ver no gráfico</button>
+         <button class="btn-mini" data-action="copy">⎘ Copiar boleta</button>
+       </div>`;
     return;
   }
-  const c = dec.chosen, p = c.plan;
-  const onChart = c.tf === state.tf;
-  const lvl = (label, val, color) =>
-    `<div class="plan-lvl"><div class="label" style="color:${color}">${label}</div>` +
-    `<div class="value mono">$${fmtP(val)}</div></div>`;
-  const others = dec.candidates.slice(1, 4)
-    .map(x => `${x.tf} ${x.plan.direction} · score ${x.score}`).join(' · ');
+  if (pill) { pill.className = 'auditor-pill'; pill.textContent = '🛡️ AUDITOR · EM VIGÍLIA'; }
+  const best = state.auditBest, near = state.auditNearest;
+  const bestTxt = best ? `${baseAsset(best.symbol)} ${best.tf} ${best.plan.direction} · score ${best.score}` : '—';
   el.innerHTML =
-    `<div class="dec-head">
-       <div class="label">🎯 Próximo trade recomendado</div>
-       <span class="dec-tf mono">${c.tf}</span>
-     </div>
-     <div class="dec-main">
-       <span class="badge ${p.direction === 'LONG' ? 'badge-long' : 'badge-short'}">${p.direction}</span>
-       <span class="dec-mode ${p.mode === 'NOW' ? 'now' : 'limit'}">${p.mode === 'NOW' ? '⚡ ENTRADA AGORA — a mercado' : '🎯 PROGRAMADA — ordem limite'}</span>
-     </div>
-     <div class="dec-grid">
-       ${lvl('Entrada', p.entry, YELLOW)}
-       ${lvl('Stop Loss', p.sl, RED)}
-       ${lvl('TP1', p.tp1, PURPLE)}
-       ${lvl('Gain (TP2)', p.tp2, GREEN)}
-     </div>
-     <div class="dec-meta">Risco/Retorno <b class="mono" style="color:var(--yellow)">1:${p.rr.toFixed(2)}</b> · Score <b class="mono">${c.score} (${c.grade})</b> · ${p.mode === 'NOW' ? 'Preço atual dentro da zona' : 'A ' + Number(p.distPct || 0).toFixed(2) + '% do preço atual'} · ${onChart ? '<b style="color:var(--green)">Operação plotada no gráfico ✓</b>' : '<b>Toque em “Ver no gráfico” para plotar</b>'}</div>
-     <div class="dec-actions">
-       <button class="btn-mini" data-action="goto" data-tf="${c.tf}">📊 Ver no gráfico (${c.tf})</button>
-       <button class="btn-mini" data-action="copy">⎘ Copiar boleta</button>
-     </div>
-     ${others ? `<div class="dec-cands">Outros candidatos avaliados: ${others}</div>` : ''}`;
+    `<div class="label" style="margin-bottom:8px">🎯 Próximo trade · auditor em vigília</div>
+     <div class="dec-wait">⏳ <b>AGUARDANDO O MELHOR CENÁRIO</b> — varrendo BTC · ETH · SOL nos timeframes 15m–4h a cada ciclo.
+     ${near ? `<div class="dec-near">⚠ Cena mais próxima: <b>${baseAsset(near.symbol)} ${near.tf}</b> · ${near.kind} a ${near.distPct.toFixed(2)}% do preço (ainda não é chamada válida).</div>` : ''}
+     <div class="dec-sub">Melhor candidato neste instante: <b>${bestTxt}</b>${best ? ` (mínimo para virar chamada: <b>${MIN_SCORE}</b>)` : ''}. Nenhuma ação necessária — o auditor decide, plota no gráfico e avisa sozinho.</div></div>`;
 }
 function renderMulti(res, multi) {
   const rows = [{ tf: state.tf, trend: res.trend, current: true }].concat(multi || []);
@@ -533,10 +555,9 @@ function renderRisk(res) {
   $('rkSizeLabel').textContent = `Tamanho (${baseAsset(state.symbol)})`;
   if (!res) return;
   let entry, sl, dir, sim = false;
-  if (state.decision && state.decision.chosen) {
-    entry = state.decision.chosen.plan.entry;
-    sl = state.decision.chosen.plan.sl;
-    dir = state.decision.chosen.plan.direction;
+  if (state.incumbent) {
+    entry = state.incumbent.entry; sl = state.incumbent.sl; dir = state.incumbent.dir;
+    $('rkSizeLabel').textContent = `Tamanho (${baseAsset(state.incumbent.symbol)})`;
   } else if (res.plan.valid) {
     entry = res.plan.entry; sl = res.plan.sl; dir = res.plan.direction;
   } else {
@@ -548,8 +569,8 @@ function renderRisk(res) {
   }
   const rc = riskCalculator(bal, rp, entry, sl, dir);
   $('riskNote').textContent = sim
-    ? 'Simulação (sem trade decidido): entrada no preço atual, SL = 1,5× ATR.'
-    : 'Aplicado ao próximo trade decidido.';
+    ? 'Simulação (sem chamada ativa): entrada no preço atual, SL = 1,5× ATR.'
+    : 'Aplicado à chamada ativa do auditor.';
   $('rkRisk').textContent = fmtUsd(rc.riskUsdt);
   $('rkSize').textContent = rc.size ? rc.size.toLocaleString('en-US', { maximumFractionDigits: 6 }) : '—';
   $('rkNotional').textContent = fmtUsd(rc.notional);
@@ -558,7 +579,7 @@ function renderRisk(res) {
   $('rkLiq').textContent = rc.liqPrice ? '$' + fmtP(rc.liqPrice) : '—';
 }
 
-/* ---------------- diário de sinais ---------------- */
+/* ---------------- diário de sinais (= chamadas do auditor) ---------------- */
 function loadJournal() {
   try { return JSON.parse(localStorage.getItem(JR_KEY) || '[]'); } catch (e) { return []; }
 }
@@ -575,144 +596,254 @@ function evaluateEntry(e, candles) {
   const r1 = Math.abs(e.tp1 - e.entry) / risk, r2 = Math.abs(e.tp2 - e.entry) / risk;
   const close = (status, R) => { e.status = status; e.achievedR = +R.toFixed(2); e.closedAt = Date.now(); changed = true; };
   for (const k of fut) {
+    if (!e.filled) {
+      const touched = e.dir === 'LONG' ? k.low <= e.entry : k.high >= e.entry;
+      if (touched) { e.filled = true; changed = true; }
+    }
     if (e.dir === 'LONG') {
-      if (k.low <= e.sl) { e.tp1Hit ? close('TP1', r1) : close('SL', -1); break; }
-      if (k.high >= e.tp2) { close('TP2', r2); break; }
-      if (k.high >= e.tp1 && !e.tp1Hit) { e.tp1Hit = true; changed = true; }
+      if (k.low <= e.sl) { if (!e.filled) close('MISSED', 0); else if (e.tp1Hit) close('TP1', r1); else close('SL', -1); break; }
+      if (e.filled && k.high >= e.tp2) { close('TP2', r2); break; }
+      if (e.filled && k.high >= e.tp1 && !e.tp1Hit) { e.tp1Hit = true; changed = true; }
     } else {
-      if (k.high >= e.sl) { e.tp1Hit ? close('TP1', r1) : close('SL', -1); break; }
-      if (k.low <= e.tp2) { close('TP2', r2); break; }
-      if (k.low <= e.tp1 && !e.tp1Hit) { e.tp1Hit = true; changed = true; }
+      if (k.high >= e.sl) { if (!e.filled) close('MISSED', 0); else if (e.tp1Hit) close('TP1', r1); else close('SL', -1); break; }
+      if (e.filled && k.low <= e.tp2) { close('TP2', r2); break; }
+      if (e.filled && k.low <= e.tp1 && !e.tp1Hit) { e.tp1Hit = true; changed = true; }
     }
   }
   if (e.status === 'ACTIVE' && fut.length > 240) close('EXPIRED', e.tp1Hit ? r1 : 0);
   return changed;
 }
-function evaluateJournalMulti(byTf) {
+function evaluateJournalMulti(bySymbol) {
   const j = loadJournal();
   let changed = false;
   j.forEach(e => {
-    const r = byTf[e.tf];
+    const r = bySymbol && bySymbol[e.symbol] && bySymbol[e.symbol][e.tf];
     if (r && evaluateEntry(e, r.candles)) changed = true;
   });
   if (changed) saveJournal(j);
 }
-function addDecisionSignal(dec) {
-  if (!dec || !dec.chosen) return false;
-  const c = dec.chosen, p = c.plan;
-  const last = c.res.candles[c.res.candles.length - 1];
-  const key = `${state.symbol}|${c.tf}|${p.direction}|${p.entry.toFixed(4)}|${last.time}`;
+function candKey(cand) {
+  const last = cand.res.candles[cand.res.candles.length - 1];
+  return `${cand.symbol}|${cand.tf}|${cand.plan.direction}|${cand.plan.entry.toFixed(4)}|${last.time}`;
+}
+function commitCall(cand) {
+  const p = cand.plan;
+  const last = cand.res.candles[cand.res.candles.length - 1];
+  const key = candKey(cand);
   const j = loadJournal();
-  if (j.some(e => e.key === key)) return false;
-  j.push({
-    key, symbol: state.symbol, tf: c.tf, dir: p.direction,
+  const existing = j.find(e => e.key === key);
+  if (existing) return existing;
+  const e = {
+    key, symbol: cand.symbol, tf: cand.tf, dir: p.direction,
     entry: p.entry, sl: p.sl, tp1: p.tp1, tp2: p.tp2, rr: p.rr,
-    score: c.score, grade: c.grade, poi: p.poi_kind, mode: p.mode || 'LIMIT',
+    score: cand.score, grade: cand.grade, poi: p.poi_kind, mode: p.mode || 'LIMIT', distPct: p.distPct || 0,
+    zoneTop: cand.poi ? cand.poi.top : null, zoneBottom: cand.poi ? cand.poi.bottom : null,
+    filled: p.mode === 'NOW',
     createdAt: Date.now(), candleTime: last.time,
     status: 'ACTIVE', tp1Hit: false, achievedR: null, closedAt: null,
-  });
+  };
+  j.push(e);
   saveJournal(j);
-  return true;
+  return e;
 }
 function renderJournal() {
   const j = loadJournal();
-  const closed = j.filter(e => e.status !== 'ACTIVE');
-  const wins = closed.filter(e => e.achievedR != null && e.achievedR > 0).length;
-  const wr = closed.length ? Math.round(wins / closed.length * 100) : null;
-  const avgR = closed.length ? closed.reduce((a, e) => a + (e.achievedR || 0), 0) / closed.length : null;
+  const filledOutcomes = j.filter(e => ['TP1', 'TP2', 'SL'].includes(e.status));
+  const wins = filledOutcomes.filter(e => e.achievedR != null && e.achievedR > 0).length;
+  const wr = filledOutcomes.length ? Math.round(wins / filledOutcomes.length * 100) : null;
+  const avgR = filledOutcomes.length ? filledOutcomes.reduce((a, e) => a + (e.achievedR || 0), 0) / filledOutcomes.length : null;
   const open = j.filter(e => e.status === 'ACTIVE').length;
+  const unfilled = j.filter(e => ['MISSED', 'EXPIRED', 'INVALIDATED', 'REPLACED'].includes(e.status)).length;
   $('jrStats').innerHTML =
-    `<span class="chip">Sinais <b>${j.length}</b></span>` +
-    `<span class="chip">Abertos <b>${open}</b></span>` +
-    `<span class="chip">Win rate <b class="${wr == null ? '' : wr >= 50 ? 'pos' : 'neg'}">${wr == null ? '—' : wr + '%'}</b></span>` +
-    `<span class="chip">R médio <b class="${avgR == null ? '' : avgR > 0 ? 'pos' : 'neg'}">${avgR == null ? '—' : (avgR > 0 ? '+' : '') + avgR.toFixed(2)}</b></span>`;
+    `<span class="chip">Chamadas <b>${j.length}</b></span>` +
+    `<span class="chip">Ativa <b>${open}</b></span>` +
+    `<span class="chip">Win rate* <b class="${wr == null ? '' : wr >= 50 ? 'pos' : 'neg'}">${wr == null ? '—' : wr + '%'}</b></span>` +
+    `<span class="chip">R médio* <b class="${avgR == null ? '' : avgR > 0 ? 'pos' : 'neg'}">${avgR == null ? '—' : (avgR > 0 ? '+' : '') + avgR.toFixed(2)}</b></span>` +
+    (unfilled ? `<span class="chip">Não preenchidas <b>${unfilled}</b></span>` : '');
   if (!j.length) {
-    $('jrList').innerHTML = '<div class="muted">Nenhum sinal registrado ainda. O próximo trade decidido entra aqui automaticamente.</div>';
+    $('jrList').innerHTML = '<div class="muted">Nenhuma chamada registrada ainda. Quando o auditor falar, a chamada entra aqui e é acompanhada até o desfecho.</div>';
     return;
   }
   const pill = e => e.status === 'ACTIVE'
-    ? (e.tp1Hit ? '<span class="st-pill st-TP1">TP1 ✓</span>' : '<span class="st-pill st-ACTIVE">ATIVO</span>')
+    ? (e.tp1Hit ? '<span class="st-pill st-TP1">TP1 ✓</span>' : '<span class="st-pill st-ACTIVE">ATIVA</span>')
     : `<span class="st-pill st-${e.status}">${e.status}</span>`;
   const rTxt = e => e.achievedR == null ? `<span class="jr-r zero">há ${ago(e.createdAt)}</span>`
-    : `<span class="jr-r ${e.achievedR > 0 ? 'pos' : e.achievedR < 0 ? 'neg' : 'zero'}">${e.achievedR > 0 ? '+' : ''}${e.achievedR.toFixed(2)}R</span>`;
+    : `<span class="jr-r ${e.achievedR > 0 ? 'pos' : e.achievedR < 0 ? 'neg' : 'zero'}">${e.achievedR >= 0 ? '+' : ''}${e.achievedR.toFixed(2)}R</span>`;
   $('jrList').innerHTML = j.slice(-8).reverse().map(e =>
     `<div class="row-item"><span class="badge ${e.dir === 'LONG' ? 'badge-long' : 'badge-short'}" style="font-size:10.5px;padding:3px 8px">${e.dir === 'LONG' ? 'LONG' : 'SHORT'}</span>` +
     `<span class="grow"><span class="main mono" style="font-size:12px">${baseAsset(e.symbol)} · ${e.tf}</span>` +
     `<div class="sub mono">E $${fmtP(e.entry)} → $${fmtP(e.tp2)} · score ${e.score} (${e.grade}) · ${e.mode === 'NOW' ? 'AGORA' : 'LIMITE'}</div></span>` +
-    `${rTxt(e)}${pill(e)}</div>`).join('');
+    `${rTxt(e)}${pill(e)}</div>`).join('') +
+    `<div class="muted" style="font-size:10.5px;margin-top:6px">* Win rate e R médio calculados apenas sobre chamadas preenchidas (TP1/TP2/SL).</div>`;
 }
 
-/* ---------------- alerta do próximo trade ---------------- */
-function notifyDecision(cand) {
-  const now = Date.now();
-  if (now - (state.lastNotifyAt || 0) < 90000) return; // cooldown anti-spam
-  state.lastNotifyAt = now;
-  const p = cand.plan;
-  toast('🎯 Próximo trade decidido',
-    `${state.symbol} · ${cand.tf} · ${p.direction} · ${p.mode === 'NOW' ? 'ENTRADA AGORA (a mercado)' : 'ordem limite programada'} · Score ${cand.score} (${cand.grade}) · ` +
-    `Entrada $${fmtP(p.entry)} · SL $${fmtP(p.sl)} · Gain $${fmtP(p.tp2)}`,
-    p.direction === 'LONG' ? 'long' : 'short');
-  if (state.alertsOn) {
-    beep();
-    if ('Notification' in window && Notification.permission === 'granted') {
-      try {
-        new Notification('BTC Vision — próximo trade', {
-          body: `${state.symbol} ${cand.tf} ${p.direction} · ${p.mode === 'NOW' ? 'AGORA' : 'LIMITE'} · Score ${cand.score} · Entrada $${fmtP(p.entry)} · SL $${fmtP(p.sl)} · Gain $${fmtP(p.tp2)}`,
-        });
-      } catch (e) {}
+/* ---------------- AUDITOR: máquina de estados anti flip-flop ---------------- */
+function rankCmp(a, b) {
+  return b.score - a.score ||
+    (a.mode === 'NOW' ? 0 : 1) - (b.mode === 'NOW' ? 0 : 1) ||
+    a.distPct - b.distPct ||
+    b.rr - a.rr;
+}
+function eligibleCall(cand) {
+  if (!cand) return false;
+  if (cand.score < MIN_SCORE) return false;
+  if (cand.plan.mode === 'LIMIT' && (cand.plan.distPct || 0) > 1.2) return false;
+  return true;
+}
+function incumbentStatus(e, bySymbol) {
+  const res = bySymbol && bySymbol[e.symbol] && bySymbol[e.symbol][e.tf];
+  if (!res) return 'alive';
+  if (e.mode === 'LIMIT' && !e.filled) {
+    const ageCandles = res.candles.filter(k => k.time > e.candleTime).length;
+    if (ageCandles > 80) return 'expired';
+    const riskDist = Math.abs(e.entry - e.sl);
+    const distNowPct = Math.abs(res.meta.last_close - e.entry) / e.entry * 100;
+    const driftLimit = Math.max(riskDist > 0 ? (3.5 * riskDist / e.entry * 100) : 0, (e.distPct || 0) * 1.8 + 0.3);
+    if (distNowPct > driftLimit) return 'invalidated';
+    return 'alive';
+  }
+  return 'alive'; // preenchida/AGORA: encerra só pelo desfecho (evaluateEntry)
+}
+function auditCycle(bySymbol) {
+  // 1) Desfechos naturais das chamadas abertas (TP/SL/preenchimento)
+  const beforeActive = new Set(loadJournal().filter(e => e.status === 'ACTIVE').map(e => e.key));
+  evaluateJournalMulti(bySymbol);
+  loadJournal().filter(e => beforeActive.has(e.key) && e.status !== 'ACTIVE').forEach(notifyOutcome);
+
+  // 2) Incumbente = chamada ativa (se houver)
+  let j = loadJournal();
+  let inc = [...j].reverse().find(e => e.status === 'ACTIVE') || null;
+  let event = null;
+  if (inc) {
+    const st = incumbentStatus(inc, bySymbol);
+    if (st === 'invalidated' || st === 'expired') {
+      inc.status = st === 'invalidated' ? 'INVALIDATED' : 'EXPIRED';
+      inc.achievedR = 0; inc.closedAt = Date.now();
+      saveJournal(j);
+      event = { type: st, entry: inc };
+      inc = null;
     }
+  }
+
+  // 3) Varredura global (símbolos × timeframes auditados)
+  const picks = Object.entries(bySymbol || {}).map(([sym, byTf]) => pickNextTrade(byTf, sym));
+  const cands = picks.flatMap(p => p.candidates.map(c => ({ ...c, symbol: p.symbol })));
+  cands.sort(rankCmp);
+  const best = cands[0] || null;
+  let nearest = null;
+  picks.forEach(p => {
+    if (p.nearestMiss && (!nearest || p.nearestMiss.distPct < nearest.distPct)) {
+      nearest = { ...p.nearestMiss, symbol: p.symbol };
+    }
+  });
+  state.auditCands = cands; state.auditBest = best; state.auditNearest = nearest;
+
+  // 4) Decisão — SEM incumbente: só fala se atingir o mínimo de qualidade.
+  //    COM incumbente: mantém a chamada (anti flip-flop); troca apenas diante
+  //    de oportunidade AGORA decisivamente superior (+UPGRADE_MARGIN).
+  if (!inc) {
+    if (best && eligibleCall(best)) {
+      inc = commitCall(best);
+      event = { type: 'call', entry: inc };
+    }
+  } else if (best && !inc.filled && best.plan.mode === 'NOW' && best.score >= inc.score + UPGRADE_MARGIN && candKey(best) !== inc.key) {
+    const jj = loadJournal();
+    const old = jj.find(e => e.key === inc.key);
+    if (old) { old.status = 'REPLACED'; old.achievedR = 0; old.closedAt = Date.now(); saveJournal(jj); }
+    inc = commitCall(best);
+    event = { type: 'upgrade', entry: inc };
+  }
+
+  state.incumbent = loadJournal().reverse().find(e => e.status === 'ACTIVE') || null;
+  if (event) notifyAudit(event);
+  return event;
+}
+function notifyOutcome(e) {
+  const sym = baseAsset(e.symbol);
+  let title = '', body = '', kind = 'info';
+  if (e.status === 'TP2') { title = '✓ Gain atingido!'; body = `${sym} ${e.tf} ${e.dir} · +${e.achievedR.toFixed(2)}R · Entrada $${fmtP(e.entry)} → Gain $${fmtP(e.tp2)}`; kind = 'long'; }
+  else if (e.status === 'SL') { title = '✗ Stop atingido'; body = `${sym} ${e.tf} ${e.dir} · −1R · Entrada $${fmtP(e.entry)}`; kind = 'short'; }
+  else if (e.status === 'TP1') { title = '✓ TP1 garantido'; body = `${sym} ${e.tf} ${e.dir} · +${e.achievedR.toFixed(2)}R travados`; kind = 'ok'; }
+  else return;
+  toast(title, body, kind);
+  if (state.alertsOn) { beep(); notifyBrowser('BTC Vision — ' + title, body); }
+}
+function notifyAudit(ev) {
+  const e = ev.entry, sym = baseAsset(e && e.symbol);
+  if (ev.type === 'call') {
+    const msg = `${e.symbol} ${e.tf} · ${e.dir} · ${e.mode === 'NOW' ? 'ENTRADA AGORA' : 'LIMITE'} · Score ${e.score} (${e.grade}) · E $${fmtP(e.entry)} · SL $${fmtP(e.sl)} · Gain $${fmtP(e.tp2)}`;
+    toast('🎯 Nova chamada do auditor', msg, e.dir === 'LONG' ? 'long' : 'short');
+    if (state.alertsOn) { beep(); notifyBrowser('BTC Vision — nova chamada', msg); }
+  } else if (ev.type === 'upgrade') {
+    toast('🔄 Auditor atualizou a chamada', `${e.symbol} ${e.tf} ${e.dir} · oportunidade superior detectada · Score ${e.score}`, 'ok');
+    if (state.alertsOn) beep();
+  } else if (ev.type === 'invalidated') {
+    toast('⌛ Chamada encerrada', `${sym} ${e.tf} ${e.dir} invalidada pelo auditor (o preço se afastou) — nenhuma entrada foi feita.`, 'info');
+  } else if (ev.type === 'expired') {
+    toast('⌛ Chamada expirada', `${sym} ${e.tf} ${e.dir} expirou sem tocar a zona (nada foi executado).`, 'info');
   }
 }
 
-/* ---------------- carregamento principal (multi-timeframe) ---------------- */
+/* ---------------- carregamento principal (auditor + gráfico) ---------------- */
 async function load() {
   if (state.loading) return;
   state.loading = true;
   document.body.classList.add('busy');
-  setStatus('Analisando todos os timeframes na Binance…');
+  setStatus('🛡️ Auditor varrendo o mercado…');
   try {
-    const needTfs = [...new Set([state.tf, ...DECISION_TFS, '1h', '4h', '1d'])];
-    const fetchOne = async tf => {
+    const auditSymbols = [...new Set([state.symbol, ...AUDIT_BASE])].slice(0, 4);
+    const tasks = [], seen = new Set();
+    const addTask = (sym, tf) => {
+      const k = sym + '|' + tf;
+      if (!seen.has(k)) { seen.add(k); tasks.push([sym, tf]); }
+    };
+    auditSymbols.forEach(sym => { AUDIT_TFS.forEach(tf => addTask(sym, tf)); addTask(sym, '1d'); });
+    addTask(state.symbol, state.tf);
+
+    const fetchOne = async ([sym, tf]) => {
       try {
-        const c = await fetchKlines(state.symbol, tf, state.limit);
-        return [tf, analyze(c, tf, state.swing)];
-      } catch (e) { return [tf, null]; }
+        const c = await fetchKlines(sym, tf, state.limit);
+        return [sym, tf, analyze(c, tf, state.swing)];
+      } catch (e) { return [sym, tf, null]; }
     };
     const [pairs, ticker] = await Promise.all([
-      Promise.all(needTfs.map(fetchOne)),
+      Promise.all(tasks.map(fetchOne)),
       fetchTicker24h(state.symbol).catch(() => null),
     ]);
-    const byTf = {};
-    pairs.forEach(([tf, r]) => { if (r) byTf[tf] = r; });
+    const bySymbol = {};
+    pairs.forEach(([sym, tf, r]) => { if (r) { (bySymbol[sym] = bySymbol[sym] || {})[tf] = r; } });
+    const byTf = bySymbol[state.symbol] || {};
     const res = byTf[state.tf];
-    if (!res) throw new Error('sem dados para o timeframe ' + state.tf + ' (tente novamente)');
+    if (!res) throw new Error('sem dados para ' + state.symbol + ' ' + state.tf + ' (tente novamente)');
+
+    state.bySymbol = bySymbol;
+    auditCycle(bySymbol); // decide/mantém a chamada ANTES de renderizar
 
     const higherFor = tf => LADDER.slice(LADDER.indexOf(tf) + 1)
       .map(t => byTf[t]).filter(Boolean)
       .map(x => ({ tf: x.meta.tf, trend: x.trend }));
-    const decision = pickNextTrade(byTf, state.symbol);
     const score = scoreSetup(res, higherFor(state.tf));
     const multi = ['1h', '4h', '1d'].map(tf => ({ tf, trend: byTf[tf] ? byTf[tf].trend : '—' }));
 
     state.candles = res.candles; state.results = byTf; state.result = res;
-    state.multi = multi; state.ticker = ticker; state.lastScore = score; state.decision = decision;
+    state.multi = multi; state.ticker = ticker; state.lastScore = score;
+    state.decision = state.auditBest ? { chosen: state.auditBest } : null;
 
     renderTicker(ticker);
     renderTiles(res);
     renderVerdict(res, score);
-    renderDecision(decision);
+    renderAuditor();
     renderBoleta(res, score);
     renderMulti(res, multi);
     renderStruct(res);
     renderRisk(res);
     updateChart(res);
-
-    evaluateJournalMulti(byTf);
-    const added = addDecisionSignal(decision);
     renderJournal();
-    if (added && decision.chosen) notifyDecision(decision.chosen);
 
-    setStatus(`${state.symbol} · decisão: ${decision.chosen ? decision.chosen.tf + ' ' + decision.chosen.plan.direction + ' (score ' + decision.chosen.score + ')' : 'AGUARDAR'} · atualizado às ${new Date().toLocaleTimeString('pt-BR')}`);
+    const inc = state.incumbent;
+    setStatus(inc
+      ? `🛡️ Chamada ativa: ${inc.symbol} ${inc.tf} ${inc.dir} (score ${inc.score}) · atualizado às ${new Date().toLocaleTimeString('pt-BR')}`
+      : `🛡️ Em vigília${state.auditBest ? ` · melhor candidato score ${state.auditBest.score}` : ''} · atualizado às ${new Date().toLocaleTimeString('pt-BR')}`);
     setConn(true);
   } catch (e) {
     setStatus('Falha ao obter dados da Binance: ' + e.message, true);
@@ -723,7 +854,7 @@ async function load() {
   }
 }
 
-/* ---------------- auto-refresh / relógio ---------------- */
+/* ---------------- vigília contínua / relógio ---------------- */
 let autoTimer = null;
 function restartAuto() {
   if (autoTimer) clearInterval(autoTimer);
@@ -749,7 +880,7 @@ function startClock() {
   setInterval(tick, 1000);
 }
 
-/* ---------------- copiar boleta / navegação / expandir ---------------- */
+/* ---------------- copiar / navegação / expandir ---------------- */
 function planToText(symbol, tf, p, sc) {
   return [
     `${symbol} · ${tf} · ${p.direction} (${p.poi_kind})`,
@@ -775,11 +906,29 @@ function copyPlan() {
   if (!res || !res.plan.valid) return;
   copyText(planToText(state.symbol, state.tf, res.plan, state.lastScore));
 }
+function incumbentAsPlan(e) {
+  return {
+    direction: e.dir, poi_kind: e.poi, mode: e.mode, distPct: 0,
+    entry: e.entry, sl: e.sl, tp1: e.tp1, tp2: e.tp2, rr: e.rr,
+  };
+}
 function setTf(tf) {
   if (!TFS.includes(tf)) return;
   state.tf = tf;
   state.fitNext = true;
   document.querySelectorAll('.tf-btn').forEach(b => b.classList.toggle('active', b.dataset.tf === tf));
+  savePrefs();
+  load();
+}
+function gotoCall(symbol, tf) {
+  if (symbol && symbol !== state.symbol) {
+    state.symbol = symbol;
+    $('symbolSel').value = symbol;
+    state.prevPrice = null;
+  }
+  if (tf && TFS.includes(tf)) state.tf = tf;
+  state.fitNext = true;
+  document.querySelectorAll('.tf-btn').forEach(b => b.classList.toggle('active', b.dataset.tf === state.tf));
   savePrefs();
   load();
 }
@@ -817,7 +966,7 @@ function toggleExpand() {
 }
 
 /* ---------------- init ---------------- */
-window.addEventListener('DOMContentLoaded', () => {
+if (typeof window !== 'undefined') window.addEventListener('DOMContentLoaded', () => {
   loadPrefs();
   const prefs = state._prefs || {};
 
@@ -867,27 +1016,29 @@ window.addEventListener('DOMContentLoaded', () => {
         try { await Notification.requestPermission(); } catch (e) {}
       }
       beep();
-      toast('Alertas ativados', 'Você será avisado (toast + notificação + som) quando o motor decidir o próximo trade.', 'ok');
+      toast('Alertas ativados', 'Você será avisado (toast + notificação + som) quando o auditor fizer uma chamada ou ela tiver desfecho.', 'ok');
     } else {
       toast('Alertas desativados', 'Notificações sonoras desligadas.', 'info');
     }
   });
-  $('analyzeBtn').addEventListener('click', () => load());
+  $('refreshBtn').addEventListener('click', () => load());
   $('balance').addEventListener('input', () => { renderRisk(state.result); savePrefs(); });
   $('riskPct').addEventListener('input', () => { renderRisk(state.result); savePrefs(); });
   $('jrClear').addEventListener('click', () => {
     saveJournal([]);
+    state.incumbent = null;
     renderJournal();
-    toast('Diário limpo', 'O histórico de sinais foi apagado deste navegador.', 'info');
+    renderAuditor();
+    toast('Diário limpo', 'O histórico de chamadas foi apagado deste navegador.', 'info');
   });
   $('boleta').addEventListener('click', e => { if (e.target.id === 'copyBtn') copyPlan(); });
   $('decisionCard').addEventListener('click', e => {
     const btn = e.target.closest && e.target.closest('[data-action]');
     if (!btn) return;
-    if (btn.dataset.action === 'goto') setTf(btn.dataset.tf);
+    if (btn.dataset.action === 'goto') gotoCall(btn.dataset.symbol, btn.dataset.tf);
     if (btn.dataset.action === 'copy') {
-      const c = state.decision && state.decision.chosen;
-      if (c) copyText(planToText(state.symbol, c.tf, c.plan, c));
+      const inc = state.incumbent;
+      if (inc) copyText(planToText(inc.symbol, inc.tf, incumbentAsPlan(inc), inc));
     }
   });
   $('expandBtn').addEventListener('click', toggleExpand);
@@ -917,3 +1068,11 @@ window.addEventListener('DOMContentLoaded', () => {
 
   load();
 });
+
+// Exporta para testes em Node (inofensivo no navegador).
+if (typeof module !== 'undefined' && module.exports) {
+  module.exports = {
+    evaluateEntry, incumbentStatus, rankCmp, eligibleCall, auditCycle, commitCall,
+    MIN_SCORE, UPGRADE_MARGIN, AUDIT_TFS, loadJournal, saveJournal, state,
+  };
+}
