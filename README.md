@@ -1,1 +1,84 @@
-# trading
+# 📈 BTC Institutional Vision (Web, sem IA)
+
+App web de análise de **BTC/USDT (Binance)** usando **Smart Money Concepts (SMC)
+puro em código** — sem nenhum modelo de linguagem, sem chave de API e sem custo.
+
+🌐 **Como roda:** site **estático** no GitHub Pages (igual ao `BTC-ACUMULA`). O
+navegador busca as velas reais diretamente da Binance pública
+(`GET /api/v3/klines`, com CORS liberado) — **não há backend**, então o site
+mostra dados reais assim que você o abre, em qualquer dispositivo.
+
+> ⚠️ Conteúdo educacional. Trading de cripto envolve risco de perda. Isto não é
+> recomendação financeira e o app nunca executa ordens.
+
+---
+
+## ✨ O que ele faz
+
+- **Estrutura de mercado:** Swing Highs/Lows, BOS/CHoCH, Order Blocks, FVG e
+  Liquidez (sweeps) — implementados em JavaScript puro (`engine.js`).
+- **Indicadores clássicos:** RSI(14), EMA50 e ATR(14) nativos (sem dependências).
+- **Detecção de tendência** (ALTA / BAIXA / RANGE) e do **POI** (Order Block ou
+  FVG ativo, não mitigado e próximo ao preço, na direção da tendência).
+- **Boleta estilo Binance Futures:** entrada limite no POI, stop loss estrutural,
+  TP1 parcial e **TP2 no alvo institucional** (próxima liquidez/estrutura), com
+  **filtro obrigatório de Risk/Reward ≥ 1:2**.
+- **Calculadora de risco:** risco em USDT, tamanho em BTC, notional e alavancagem
+  a partir da sua banca e % de risco por trade.
+- Sem setup válido → exibe **AGUARDAR** (sem forçar trade).
+- Gráfico candlestick com EMA50, zonas de OB/FVG, linhas de liquidez, RSI embaixo
+  e marcação de Entrada/SL/TP1/TP2 quando há plano válido.
+
+## 🚀 Deploy (GitHub Pages — grátis, 1 clique)
+
+O workflow `.github/workflows/deploy.yml` publica automaticamente a cada push
+para `main` (e para esta branch). Só falta **ativar uma vez** no repositório:
+
+1. No GitHub, abra **Settings → Pages** do repositório.
+2. Em **Build and deployment → Source**, escolha **GitHub Actions**.
+3. Pronto — o workflow roda e o site fica em:
+   **`https://casanovastkd-lgtm.github.io/trading/`**
+
+> Observação: a ativação do Pages exige permissão de administrador do repo, por
+> isso é um clique manual seu (não foi possível fazer pela API deste ambiente).
+
+## 💻 Rodar localmente
+
+Qualquer servidor estático serve, por exemplo:
+
+```bash
+python3 -m http.server 8000
+# abra http://localhost:8000 no navegador
+```
+
+## 📂 Estrutura
+
+```
+trading/
+├── index.html          # Página (tema escuro Binance)
+├── styles.css          # Estilos
+├── engine.js           # SMC + RSI/EMA/ATR + tendência/POI/plano (roda no navegador)
+├── app.js              # Interface: gráfico Plotly, boleta e calculadora de risco
+├── .github/workflows/
+│   └── deploy.yml      # Publica no GitHub Pages a cada push
+├── analysis_engine.py  # (alternativa) mesma lógica em Python…
+└── app.py              # …e a UI Streamlit correspondente, mantidas como referência
+```
+
+## 🧠 Melhorias em relação ao blueprint original
+
+| Item | Blueprint | Esta versão |
+|---|---|---|
+| Dependências de indicadores | `pandas-ta` (frágil) | **RSI/EMA/ATR nativos** em JS e em Python |
+| Import da lib SMC (Python) | `import smartmoneyconcepts as smc` (quebra) | **`from smartmoneyconcepts import smc`** (corrigido) |
+| Alvo (TP2) | fixo em 2R (RR sempre 2) | **alvo institucional** na próxima liquidez/estrutura, com piso de 2R |
+| POI | primeiro OB/FVG qualquer | **ativo, não mitigado e próximo ao preço** (relevância) |
+| Confluência | apenas textual | **BOS/CHoCH recente na direção do trade** como gate real |
+| Arquitetura | backend Streamlit | **site estático no GitHub Pages**, dados direto da Binance no navegador |
+
+## 🔧 Testar a engine (Node)
+
+```bash
+node --check engine.js && node --check app.js
+node -e "const {analyze}=require('./engine.js'); console.log('ok')"
+```
