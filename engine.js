@@ -8,16 +8,27 @@
 // --------------------------------------------------------------------------
 // Coleta de dados (Binance pública — CORS liberado, com endpoint reserva)
 // --------------------------------------------------------------------------
+async function fetchJsonTimeout(url, ms = 8000) {
+  // Timeout explícito: se um endpoint travar (rede lenta/blackhole), aborta e
+  // o chamador tenta o próximo — nunca fica em carregamento infinito.
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), ms);
+  try {
+    const res = await fetch(url, { signal: ctrl.signal });
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    return await res.json();
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function fetchKlines(symbol, tf, limit) {
   if (typeof tf === 'number') { limit = tf; tf = symbol; symbol = 'BTCUSDT'; }
   const bases = ['https://api.binance.com', 'https://data-api.binance.vision'];
   let lastErr = null;
   for (const base of bases) {
     try {
-      const url = `${base}/api/v3/klines?symbol=${symbol}&interval=${tf}&limit=${limit}`;
-      const res = await fetch(url);
-      if (!res.ok) throw new Error('HTTP ' + res.status);
-      const raw = await res.json();
+      const raw = await fetchJsonTimeout(`${base}/api/v3/klines?symbol=${symbol}&interval=${tf}&limit=${limit}`);
       return raw.map(k => ({
         time: k[0],
         open: +k[1], high: +k[2], low: +k[3], close: +k[4], volume: +k[5],
@@ -32,9 +43,7 @@ async function fetchTicker24h(symbol) {
   let lastErr = null;
   for (const base of bases) {
     try {
-      const res = await fetch(`${base}/api/v3/ticker/24hr?symbol=${symbol}`);
-      if (!res.ok) throw new Error('HTTP ' + res.status);
-      const t = await res.json();
+      const t = await fetchJsonTimeout(`${base}/api/v3/ticker/24hr?symbol=${symbol}`);
       return {
         lastPrice: +t.lastPrice, changePct: +t.priceChangePercent,
         high: +t.highPrice, low: +t.lowPrice, volume: +t.volume,
