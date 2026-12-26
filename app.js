@@ -16,17 +16,10 @@
  *    do TF em tela, que oscila a cada tick).
  */
 const TFS = ['1m', '5m', '15m', '30m', '1h', '4h', '1d'];
-const TF_MIN = { '1m': 1, '5m': 5, '15m': 15, '30m': 30, '1h': 60, '4h': 240, '1d': 1440 };
-const LADDER = ['1m', '5m', '15m', '30m', '1h', '4h', '1d'];
-const AUDIT_TFS = ['15m', '30m', '1h', '4h'];
 const AUDIT_BASE = ['BTCUSDT']; // FOCO ABSOLUTO: somente BTC/USDT é analisado
-const MIN_SCORE = 60;        // qualidade mínima para virar chamada
-const SWING = 5;             // calibração interna do auditor (sensibilidade SMC) — NÃO é parâmetro do usuário
-const VIGIL_SEC = 20;        // cadência fixa de vigília do auditor (segundos) — sempre ligado
-const UPGRADE_MARGIN = 15;   // vantagem mínima para substituir chamada não preenchida
-const CONFIRM_EPOCHS = 2;    // fechamentos consecutivos da MESMA zona para liberar ordem LIMIT
-const LIMIT_TTL = { '15m': 32, '30m': 24, '1h': 16, '4h': 8, '1d': 4 }; // validade da ordem limite (velas do TF dela)
-const STREAK_KEY = 'biv_audit_streak_v1';
+const SWING = 5;             // sensibilidade SMC interna (visual) — NÃO é parâmetro do usuário
+const VIGIL_SEC = 20;        // cadência fixa de vigília (segundos) — sempre ligado
+const STREAK_KEY = 'biv_audit_streak_v1'; // legado (limpeza de migração no loadPrefs)
 const COLH_KEY = 'biv_colheitadeira_v1';   // ciclos + guardas da COLHEITADEIRA
 const COLH_TF = '1h';                      // timeframe de decisão da estratégia
 const YELLOW = '#F0B90B', GREEN = '#0ecb81', RED = '#f6465d', PURPLE = '#b18cff';
@@ -37,10 +30,8 @@ const state = {
   overlays: { ob: true, fvg: true, liq: true, bos: true, ema: true, vwap: true, bb: true, ema20: true, flush: true },
   cycleMargin: 200, colh: null, colhInfo: null,
   alertsOn: false, autoSec: VIGIL_SEC, loading: false,
-  candles: [], result: null, results: {}, bySymbol: {}, multi: [], ticker: null, lastScore: null,
-  decision: null, incumbent: null, auditBest: null, auditCands: [], auditNearest: null,
-  auditStreak: null, auditEpochs: {}, auditConfirmed: false,
-  lastNotifyAt: 0,
+  candles: [], result: null, results: {}, bySymbol: {}, multi: [], ticker: null,
+  auditEpochs: {}, _lastEpoch1h: 0, failStreak: 0, nextRetryAt: 0,
   chart: null, series: {}, priceLines: [], lwReady: false, fitNext: true,
   prevPrice: null, audioCtx: null,
 };
@@ -139,12 +130,10 @@ function loadPrefs() {
   state.symbol = 'BTCUSDT';
   // COLHEITADEIRA decide em 1h: o gráfico abre em 1h (os demais TFs são só visualização).
   state.tf = COLH_TF;
-  // Diário de versões multi-ativo: remove registros que não sejam BTCUSDT.
-  try {
-    const j = JSON.parse(localStorage.getItem(JR_KEY) || '[]');
-    const btcOnly = j.filter(e => e.symbol === 'BTCUSDT');
-    if (btcOnly.length !== j.length) localStorage.setItem(JR_KEY, JSON.stringify(btcOnly));
-  } catch (e) {}
+  // Migração: diário/streak do antigo auditor SMC são órfãos — remover de vez.
+  try { localStorage.removeItem(JR_KEY); localStorage.removeItem(STREAK_KEY); } catch (e) {}
+  // Sem margem salva: padrão coerente com a banca (20% — guarda diária calibrada no mesmo número).
+  if (!(p.cycleMargin > 0) && parseFloat(p.balance) > 0) state.cycleMargin = Math.round(parseFloat(p.balance) * 0.2 * 100) / 100;
   // swing/vigília são internos do auditor (SWING/VIGIL_SEC): preferências antigas são ignoradas.
   state._prefs = p;
 }
@@ -152,15 +141,19 @@ function loadPrefs() {
 /* ---------------- gráfico (Lightweight Charts v4) ---------------- */
 function loadLW(cb) {
   if (window.LightweightCharts) return cb();
+  // SRI no CDN primário (hash do tarball oficial npm 4.2.3); reserva sem SRI p/ disponibilidade.
   const urls = [
-    'https://unpkg.com/lightweight-charts@4.2.3/dist/lightweight-charts.standalone.production.js',
-    'https://cdnjs.cloudflare.com/ajax/libs/lightweight-charts/4.2.3/lightweight-charts.standalone.production.js',
+    { src: 'https://unpkg.com/lightweight-charts@4.2.3/dist/lightweight-charts.standalone.production.js',
+      integrity: 'sha384-stKllnUqA9AD0gsKCuUtf5XlqAW7PwIgDagoNsTWkjkBmJ/GZ/uHTgEBxdLV2VSK' },
+    { src: 'https://cdnjs.cloudflare.com/ajax/libs/lightweight-charts/4.2.3/lightweight-charts.standalone.production.js' },
   ];
   let i = 0;
   const next = () => {
     if (i >= urls.length) return cb(new Error('CDN indisponível'));
+    const u = urls[i++];
     const s = document.createElement('script');
-    s.src = urls[i++];
+    s.src = u.src;
+    if (u.integrity) { s.integrity = u.integrity; s.crossOrigin = 'anonymous'; }
     s.onload = () => window.LightweightCharts ? cb() : next();
     s.onerror = next;
     document.head.appendChild(s);
@@ -411,13 +404,13 @@ function drawTradeOverlay() {
 }
 
 /* ---------------- COLHEITADEIRA: estado, guardas, auditoria e diretivas ---------------- */
-function freshColhGuards() { return { rearmLong: true, rearmShort: true, cooldownUntil: 0 }; }
+function freshColhGuards() { return { rearmLong: true, rearmShort: true, cooldownUntil: 0, lastHandledEpoch: 0 }; }
 function loadColheita() {
   if (state.colh) return state.colh;
   let c = null;
   try { c = JSON.parse(localStorage.getItem(COLH_KEY) || 'null'); } catch (e) {}
   if (!c || !Array.isArray(c.cycles)) c = { cycles: [], guards: freshColhGuards() };
-  if (!c.guards) c.guards = freshColhGuards();
+  c.guards = Object.assign(freshColhGuards(), c.guards || {}); // completa campos novos (ex.: lastHandledEpoch)
   state.colh = c;
   return c;
 }
@@ -509,7 +502,7 @@ function ordersText(cyc) {
   const side = cyc.dir === 'LONG' ? 'compra' : 'venda';
   const lines = [
     `🚜 COLHEITADEIRA · BTC/USDT PERP (isolada ${COLH.LEVERAGE}x) · ${cyc.dir}`,
-    `Base/gatilho: $${fmtP(cyc.base)} · RSI ${cyc.triggerRsi != null ? cyc.triggerRsi.toFixed(0) : '—'} · origem: ${cyc.extremeScore != null ? `EXTREMO de ${cyc.extremeSide === 'OB' ? 'SOBRECOMPRA — venda 📸' : 'SOBREVenda — compra'} (score ${cyc.extremeScore}/100 multi-indicador)${cyc.pattern ? ` + ${cyc.pattern.dir === 'UP' ? 'TOPO&FLUSH' : 'FUNDO&RECOVERY'} (pernada ${cyc.pattern.legPct}% → ${cyc.pattern.dir === 'UP' ? 'topo' : 'flush'} ${cyc.pattern.flushPct}%)` : ''}` : cyc.source === 'FLUSH' ? `FLUSH&RECOVER (pernada ${cyc.pattern ? cyc.pattern.legPct : '?'}% → flush ${cyc.pattern ? cyc.pattern.flushPct : '?'}%)` : 'EXTREMO RSI+Bollinger'} · margem do ciclo $${fmtP(cyc.marginTotal)}`,
+    `Base/gatilho: $${fmtP(cyc.base)} · RSI ${cyc.triggerRsi != null ? cyc.triggerRsi.toFixed(0) : '—'} · origem: ${cyc.extremeScore != null ? `EXTREMO de ${cyc.extremeSide === 'OB' ? 'SOBRECOMPRA — venda 📸' : 'SOBREVenda — compra'} (score ${cyc.extremeScore}/100 multi-indicador)${cyc.pattern ? ` + ${cyc.pattern.dir === 'UP' ? 'TOPO&FLUSH' : 'FUNDO&RECOVERY'} (pernada ${cyc.pattern.legPct}% → ${cyc.pattern.dir === 'UP' ? 'topo' : 'flush'} ${cyc.pattern.flushPct}%)` : ''}` : cyc.source === 'FLUSH' ? `FLUSH&RECOVER (pernada ${cyc.pattern ? cyc.pattern.legPct : '?'}% → flush ${cyc.pattern ? cyc.pattern.flushPct : '?'}%)` : 'ciclo anterior (gatilho RSI+Bollinger)'} · margem do ciclo $${fmtP(cyc.marginTotal)}`,
     '',
   ];
   cyc.layers.forEach(l => {
@@ -554,8 +547,11 @@ function colheitaCycle(bySymbol, closedBySymbol, epochs, tickerPrice) {
   epochs = epochs || {};
   const epKey = 'BTCUSDT|' + COLH_TF;
   const epochNow = epochs[epKey];
-  const advanced1h = epochNow != null && state.auditEpochs[epKey] !== epochNow;
+  // "Fechamento novo" = epoch ainda NÃO TRATADO, persistido nas guardas: sobrevive
+  // ao reload — um ciclo descartado NÃO ressuscita ao recarregar na mesma hora.
+  const advanced1h = epochNow != null && epochNow > (col.guards.lastHandledEpoch || 0);
   if (epochNow != null) state.auditEpochs[epKey] = epochNow;
+  if (advanced1h) { col.guards.lastHandledEpoch = epochNow; saveColheita(); }
   if (closed1h) {
     const _ex = extremeAt(closed1h.candles, extremeIndicators(closed1h.candles), closed1h.candles.length - 1);
     state.colhInfo = {
@@ -671,7 +667,7 @@ function confirmColheita() {
   cyc.status = 'ACTIVE'; cyc.confirmedAt = Date.now();
   saveColheita();
   toast('🚜 Ordens confirmadas', 'O auditor passa a acompanhar fills, médio, EMA20, trailing e disjuntor.', 'ok');
-  renderAuditor(); renderBoleta(state.result, state.lastScore); renderJournal(); updateChart(state.result);
+  renderAuditor(); renderBoleta(state.result); renderJournal(); updateChart(state.result);
 }
 function discardColheita() {
   const cyc = activeColheitaCycle();
@@ -679,7 +675,7 @@ function discardColheita() {
   cyc.status = 'CLOSED'; cyc.outcome = 'CANCELLED'; cyc.closedAt = Date.now();
   saveColheita();
   toast('🚜 Ciclo descartado', 'Nenhuma ordem foi posicionada — o auditor volta à vigília.', 'info');
-  renderAuditor(); renderBoleta(state.result, state.lastScore); renderJournal(); updateChart(state.result);
+  renderAuditor(); renderBoleta(state.result); renderJournal(); updateChart(state.result);
 }
 
 /* ---------------- renders ---------------- */
@@ -707,7 +703,9 @@ function trendBadge(trend) {
 }
 function renderTiles(res) {
   const m = res.meta, last = res.candles[res.candles.length - 1];
-  $('tTrend').outerHTML = trendBadge(res.trend).replace('class="badge', 'id="tTrend" class="badge');
+  const tb = $('tTrend');
+  tb.className = res.trend === 'ALTA' ? 'badge badge-long' : res.trend === 'BAIXA' ? 'badge badge-short' : 'badge badge-range';
+  tb.textContent = res.trend === 'ALTA' ? 'ALTA ↑' : res.trend === 'BAIXA' ? 'BAIXA ↓' : 'RANGE →';
   const rsiEl = $('tRsi');
   rsiEl.textContent = m.rsi != null ? m.rsi.toFixed(0) : '—';
   const bar = $('rsiBar');
@@ -816,7 +814,7 @@ function renderVerdict() {
   setScore(domScore, gradeOf(domScore), domScore);
   renderReasons(domOB ? ex.itemsOB : ex.itemsOS);
 }
-function renderBoleta(res, score) {
+function renderBoleta(res) {
   // Boleta = ordens da COLHEITADEIRA (FAÇA ISSO) quando há ciclo; sem ciclo,
   // o estado das guardas que podem bloquear o próximo gatilho.
   const el = $('boleta');
@@ -997,83 +995,24 @@ function renderRisk(res) {
 }
 
 /* ---------------- diário de sinais (= chamadas do auditor) ---------------- */
-function loadJournal() {
-  try { return JSON.parse(localStorage.getItem(JR_KEY) || '[]'); } catch (e) { return []; }
-}
-function saveJournal(j) {
-  try { localStorage.setItem(JR_KEY, JSON.stringify(j.slice(-200))); } catch (e) {}
-}
-function evaluateEntry(e, candles) {
-  if (e.status !== 'ACTIVE') return false;
-  const fut = candles.filter(k => k.time > e.candleTime);
-  if (!fut.length) return false;
-  const risk = Math.abs(e.entry - e.sl);
-  if (!risk) return false;
-  let changed = false;
-  const r1 = Math.abs(e.tp1 - e.entry) / risk, r2 = Math.abs(e.tp2 - e.entry) / risk;
-  const close = (status, R) => { e.status = status; e.achievedR = +R.toFixed(2); e.closedAt = Date.now(); changed = true; };
-  for (const k of fut) {
-    if (!e.filled) {
-      const touched = e.dir === 'LONG' ? k.low <= e.entry : k.high >= e.entry;
-      if (touched) { e.filled = true; changed = true; }
-    }
-    if (e.dir === 'LONG') {
-      if (k.low <= e.sl) { if (!e.filled) close('MISSED', 0); else if (e.tp1Hit) close('TP1', r1); else close('SL', -1); break; }
-      if (e.filled && k.high >= e.tp2) { close('TP2', r2); break; }
-      if (e.filled && k.high >= e.tp1 && !e.tp1Hit) { e.tp1Hit = true; changed = true; }
-    } else {
-      if (k.high >= e.sl) { if (!e.filled) close('MISSED', 0); else if (e.tp1Hit) close('TP1', r1); else close('SL', -1); break; }
-      if (e.filled && k.low <= e.tp2) { close('TP2', r2); break; }
-      if (e.filled && k.low <= e.tp1 && !e.tp1Hit) { e.tp1Hit = true; changed = true; }
-    }
-  }
-  if (e.status === 'ACTIVE' && fut.length > 240) close('EXPIRED', e.tp1Hit ? r1 : 0);
-  return changed;
-}
-function evaluateJournalMulti(bySymbol) {
-  const j = loadJournal();
-  let changed = false;
-  j.forEach(e => {
-    const r = bySymbol && bySymbol[e.symbol] && bySymbol[e.symbol][e.tf];
-    if (r && evaluateEntry(e, r.candles)) changed = true;
-  });
-  if (changed) saveJournal(j);
-}
-function sig5(v) { return v == null ? '—' : String(Number(Number(v).toPrecision(5))); }
-// Identidade ESTÁVEL do setup: ativo|TF|direção|tipo|topo|fundo DA ZONA.
-// Não inclui o preço de entrada: numa entrada "AGORA" o preço muda a cada
-// tick, mas a zona (o OB/FVG) é a mesma — é ela que o auditor reconhece.
-function zoneKeyOf(cand) {
-  const poi = cand.poi || {};
-  return `${cand.symbol}|${cand.tf}|${cand.plan.direction}|${poi.kind || cand.plan.poi_kind || '?'}|${sig5(poi.top)}|${sig5(poi.bottom)}`;
-}
-function incZoneKey(e) {
-  return e.zoneKey || `${e.symbol}|${e.tf}|${e.dir}|${e.poi}|${sig5(e.zoneTop)}|${sig5(e.zoneBottom)}`;
-}
-function candKey(cand) {
-  const last = cand.res.candles[cand.res.candles.length - 1];
-  return `${zoneKeyOf(cand)}|${last.time}`;
-}
-function commitCall(cand) {
-  const p = cand.plan;
-  const last = cand.res.candles[cand.res.candles.length - 1];
-  const key = candKey(cand);
-  const j = loadJournal();
-  const existing = j.find(e => e.key === key);
-  if (existing) return existing;
-  const e = {
-    key, zoneKey: zoneKeyOf(cand), scoreItems: cand.scoreItems || null, notes: p.notes || [], leverage: p.leverage || null,
-    symbol: cand.symbol, tf: cand.tf, dir: p.direction,
-    entry: p.entry, sl: p.sl, tp1: p.tp1, tp2: p.tp2, rr: p.rr,
-    score: cand.score, grade: cand.grade, poi: p.poi_kind, mode: p.mode || 'LIMIT', distPct: p.distPct || 0,
-    zoneTop: cand.poi ? cand.poi.top : null, zoneBottom: cand.poi ? cand.poi.bottom : null,
-    filled: p.mode === 'NOW',
-    createdAt: Date.now(), candleTime: last.time,
-    status: 'ACTIVE', tp1Hit: false, achievedR: null, closedAt: null,
-  };
-  j.push(e);
-  saveJournal(j);
-  return e;
+function exportJournalCsv() {
+  const cycs = loadColheita().cycles;
+  if (!cycs.length) { toast('Diário vazio', 'Nenhum ciclo para exportar ainda.', 'info'); return; }
+  const head = ['data','direcao','base','score_extremo','lado_extremo','rsi_gatilho','margem_usdt','status','desfecho','pnl_usdt','camadas_preenchidas','padrao'].join(';');
+  const rows = cycs.map(x => [
+    new Date(x.createdAt).toISOString(), x.dir, x.base,
+    x.extremeScore != null ? x.extremeScore : '', x.extremeSide || '',
+    x.triggerRsi != null ? x.triggerRsi.toFixed(1) : '', x.marginTotal, x.status, x.outcome || '',
+    x.pnlUsdt != null ? x.pnlUsdt : '', x.layers.filter(l => l.filled).length,
+    x.pattern ? (x.pattern.dir === 'UP' ? 'TOPO&FLUSH' : 'FUNDO&RECOVERY') : '',
+  ].join(';'));
+  const csv = '\ufeff' + head + '\n' + rows.join('\n');
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
+  a.download = 'cacador-de-extremos-diario.csv';
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 3000);
+  toast('Diário exportado', `${cycs.length} ciclo(s) em ${'cacador-de-extremos-diario.csv'}.`, 'ok');
 }
 function renderJournal() {
   // Diário = ciclos da COLHEITADEIRA (colheitas, disjuntores e a razão-mestra).
@@ -1090,7 +1029,7 @@ function renderJournal() {
     `<span class="chip" title="A tese vive acima de 4 colheitas por disjuntor">Razão <b class="${ratio.dis && ratio.col / ratio.dis >= 4 ? 'pos' : ''}">${ratio.col} : ${ratio.dis} (${ratio.ratio})</b></span>` +
     `<span class="chip">PnL total est. <b class="${totalPnl > 0 ? 'pos' : totalPnl < 0 ? 'neg' : ''}">${totalPnl >= 0 ? '+' : ''}$${fmtP(totalPnl)}</b></span>`;
   if (!j.length) {
-    $('jrList').innerHTML = '<div class="muted">Nenhum ciclo ainda. Quando um fechamento 1h disparar o gatilho duplo (RSI extremo + fora da banda), o ciclo entra aqui automaticamente.</div>';
+    $('jrList').innerHTML = '<div class="muted">Nenhum ciclo ainda. Quando um fechamento 1h disparar o EXTREMÔMETRO (score ≥70 + RSI extremo + esticamento confirmado), o ciclo entra aqui automaticamente.</div>';
     return;
   }
   const pill = e => e.status === 'ARMED'
@@ -1115,198 +1054,22 @@ function renderJournal() {
     `<div class="muted" style="font-size:10.5px;margin-top:6px">* PnL estimado (preço de saída × camadas preenchidas, custo de ${COLH.COST_PCT}% do nocional embutido; sem funding/slippage). A métrica que julga a estratégia é a razão colheitas:disjuntores.</div>`;
 }
 
-/* ---------------- AUDITOR: máquina de estados anti flip-flop ---------------- */
-function rankCmp(a, b) {
-  return b.score - a.score ||
-    (a.mode === 'NOW' ? 0 : 1) - (b.mode === 'NOW' ? 0 : 1) ||
-    a.distPct - b.distPct ||
-    b.rr - a.rr;
-}
-function eligibleCall(cand) {
-  if (!cand) return false;
-  if (cand.score < MIN_SCORE) return false;
-  if (cand.plan.mode === 'LIMIT' && (cand.plan.distPct || 0) > 1.2) return false;
-  return true;
-}
-function limitTtl(tf) { return LIMIT_TTL[tf] || 24; }
-// Encerramento INTELIGENTE da chamada (sem drift de preço):
-//  - LIMIT não preenchida expira após LIMIT_TTL velas DO SEU TF (validade
-//    programada da ordem, como numa corretora) — o preço se afastar sozinho
-//    NÃO cancela nem troca a recomendação;
-//  - Invalidação só ESTRUTURAL, avaliada nas velas FECHADAS do TF da chamada:
-//    tendência virar contra a direção, ou fechamento além do stop.
-//  - Preenchida/AGORA: encerra só pelo desfecho (evaluateEntry: TP/SL).
-function incumbentStatus(e, bySymbol, closedBySymbol) {
-  const resClosed = closedBySymbol && closedBySymbol[e.symbol] && closedBySymbol[e.symbol][e.tf];
-  const res = bySymbol && bySymbol[e.symbol] && bySymbol[e.symbol][e.tf];
-  const closedCandles = (resClosed && resClosed.candles) || (res && res.candles) || [];
-  if (resClosed) {
-    const opposite = e.dir === 'LONG' ? resClosed.trend === 'BAIXA' : resClosed.trend === 'ALTA';
-    if (opposite) return 'invalidated';
-    const cp = resClosed.meta.last_close;
-    if (e.dir === 'LONG' && cp < e.sl) return 'invalidated';
-    if (e.dir === 'SHORT' && cp > e.sl) return 'invalidated';
-  }
-  if (e.mode === 'LIMIT' && !e.filled) {
-    const ageCandles = closedCandles.filter(k => k.time > e.candleTime).length;
-    if (ageCandles > limitTtl(e.tf)) return 'expired';
-  }
-  return 'alive';
-}
-// Confirmação progressiva: conta FECHAMENTOS consecutivos da mesma zona
-// (épocas novas do TF candidato). Persistida para sobreviver ao reload.
-function loadStreak() {
-  if (state.auditStreak) return state.auditStreak;
-  try {
-    const s = JSON.parse(localStorage.getItem(STREAK_KEY) || 'null');
-    if (s && s.key) state.auditStreak = s;
-  } catch (e) {}
-  return state.auditStreak;
-}
-function saveStreak(s) {
-  state.auditStreak = s;
-  try {
-    if (s) localStorage.setItem(STREAK_KEY, JSON.stringify(s));
-    else localStorage.removeItem(STREAK_KEY);
-  } catch (e) {}
-}
-function auditCycle(bySymbol, closedBySymbol, epochs) {
-  // bySymbol = análises com vela em formação (desfechos ao vivo: TP/SL/fill).
-  // closedBySymbol = análises SÓ com velas fechadas (decisões do auditor) —
-  // idênticas dentro da mesma vela, imunes ao ruído tick a tick.
-  // epochs = { "SYM|tf": tempo do último fechamento } de cada TF auditado.
-  closedBySymbol = closedBySymbol || bySymbol || {};
-  epochs = epochs || {};
-
-  // 1) Desfechos naturais das chamadas abertas (TP/SL/preenchimento)
-  const beforeActive = new Set(loadJournal().filter(e => e.status === 'ACTIVE').map(e => e.key));
-  evaluateJournalMulti(bySymbol);
-  loadJournal().filter(e => beforeActive.has(e.key) && e.status !== 'ACTIVE').forEach(notifyOutcome);
-
-  // 2) Incumbente = chamada ativa (se houver); encerra só por motivo estrutural
-  let j = loadJournal();
-  let inc = [...j].reverse().find(e => e.status === 'ACTIVE') || null;
-  let event = null;
-  if (inc) {
-    const st = incumbentStatus(inc, bySymbol, closedBySymbol);
-    if (st === 'invalidated' || st === 'expired') {
-      inc.status = st === 'invalidated' ? 'INVALIDATED' : 'EXPIRED';
-      inc.achievedR = 0; inc.closedAt = Date.now();
-      saveJournal(j);
-      event = { type: st, entry: inc };
-      const sk = loadStreak();
-      if (sk && sk.key === incZoneKey(inc)) saveStreak(null); // zona encerrada não se reconfirma sozinha
-      inc = null;
-    }
-  }
-
-  // 3) Varredura global sobre velas FECHADAS (símbolos × timeframes auditados)
-  const picks = Object.entries(closedBySymbol || {}).map(([sym, byTf]) => pickNextTrade(byTf, sym));
-  const cands = picks.flatMap(p => p.candidates.map(c => ({ ...c, symbol: p.symbol })));
-  cands.sort(rankCmp);
-  const best = cands[0] || null;
-  let nearest = null;
-  picks.forEach(p => {
-    if (p.nearestMiss && (!nearest || p.nearestMiss.distPct < nearest.distPct)) {
-      nearest = { ...p.nearestMiss, symbol: p.symbol };
-    }
-  });
-  state.auditCands = cands; state.auditBest = best; state.auditNearest = nearest;
-
-  // 4) Épocas: quais TFs fecharam vela nova desde a última decisão?
-  const advanced = new Set();
-  Object.entries(epochs).forEach(([k, t]) => {
-    if (state.auditEpochs[k] !== t) { advanced.add(k); state.auditEpochs[k] = t; }
-  });
-
-  // 5) Confirmação em FECHAMENTOS da mesma zona (LIMIT: 2; NOW: o próprio
-  //    fechamento já é o filtro — nada de reação a tick intra-vela).
-  let streak = loadStreak();
-  let confirmed = false;
-  if (best && eligibleCall(best)) {
-    const zk = zoneKeyOf(best);
-    const bKey = best.symbol + '|' + best.tf;
-    const bEpoch = epochs[bKey];
-    if (!streak || streak.key !== zk) {
-      streak = { key: zk, count: 1, symTf: bKey, lastEpoch: bEpoch };
-      saveStreak(streak);
-    } else if (advanced.has(bKey) && streak.lastEpoch !== bEpoch) {
-      streak.count += 1; streak.lastEpoch = bEpoch;
-      saveStreak(streak);
-    }
-    confirmed = best.plan.mode === 'NOW' || streak.count >= CONFIRM_EPOCHS;
-  } else if (streak && advanced.has(streak.symTf)) {
-    saveStreak(null); streak = null; // a zona sumiu num fechamento: confirmação zera
-  }
-  state.auditConfirmed = confirmed;
-
-  // 6) Decisão — SEM incumbente: fala só com candidato elegível CONFIRMADO.
-  //    COM incumbente LIMIT não preenchida: troca apenas por AGORA confirmado
-  //    decisivamente superior (+UPGRADE_MARGIN) após a chamada ter vivido
-  //    pelo menos 2 fechamentos do TF dela.
-  if (!inc) {
-    if (best && confirmed) {
-      inc = commitCall(best);
-      event = { type: 'call', entry: inc };
-    }
-  } else if (best && confirmed && !inc.filled && best.plan.mode === 'NOW' &&
-             best.score >= inc.score + UPGRADE_MARGIN && zoneKeyOf(best) !== incZoneKey(inc)) {
-    const incClosed = closedBySymbol[inc.symbol] && closedBySymbol[inc.symbol][inc.tf];
-    const incAge = incClosed ? incClosed.candles.filter(k => k.time > inc.candleTime).length : 99;
-    if (incAge >= 2) {
-      const jj = loadJournal();
-      const old = jj.find(e => e.key === inc.key);
-      if (old) { old.status = 'REPLACED'; old.achievedR = 0; old.closedAt = Date.now(); saveJournal(jj); }
-      if (streak && streak.key === incZoneKey(inc)) saveStreak(null);
-      inc = commitCall(best);
-      event = { type: 'upgrade', entry: inc };
-    }
-  }
-
-  state.incumbent = loadJournal().reverse().find(e => e.status === 'ACTIVE') || null;
-  if (event) notifyAudit(event);
-  return event;
-}
-function notifyOutcome(e) {
-  const sym = baseAsset(e.symbol);
-  let title = '', body = '', kind = 'info';
-  if (e.status === 'TP2') { title = '✓ Gain atingido!'; body = `${sym} ${e.tf} ${e.dir} · +${e.achievedR.toFixed(2)}R · Entrada $${fmtP(e.entry)} → Gain $${fmtP(e.tp2)}`; kind = 'long'; }
-  else if (e.status === 'SL') { title = '✗ Stop atingido'; body = `${sym} ${e.tf} ${e.dir} · −1R · Entrada $${fmtP(e.entry)}`; kind = 'short'; }
-  else if (e.status === 'TP1') { title = '✓ TP1 garantido'; body = `${sym} ${e.tf} ${e.dir} · +${e.achievedR.toFixed(2)}R travados`; kind = 'ok'; }
-  else return;
-  toast(title, body, kind);
-  if (state.alertsOn) { beep(); notifyBrowser('BTC Vision — ' + title, body); }
-}
-function notifyAudit(ev) {
-  const e = ev.entry, sym = baseAsset(e && e.symbol);
-  if (ev.type === 'call') {
-    const msg = `${e.symbol} ${e.tf} · ${e.dir} · ${e.mode === 'NOW' ? 'ENTRADA AGORA' : 'LIMITE'} · Score ${e.score} (${e.grade}) · E $${fmtP(e.entry)} · SL $${fmtP(e.sl)} · Gain $${fmtP(e.tp2)}`;
-    toast('🎯 Nova chamada do auditor', msg, e.dir === 'LONG' ? 'long' : 'short');
-    if (state.alertsOn) { beep(); notifyBrowser('BTC Vision — nova chamada', msg); }
-  } else if (ev.type === 'upgrade') {
-    toast('🔄 Auditor atualizou a chamada', `${e.symbol} ${e.tf} ${e.dir} · oportunidade superior detectada · Score ${e.score}`, 'ok');
-    if (state.alertsOn) beep();
-  } else if (ev.type === 'invalidated') {
-    toast('⌛ Chamada encerrada', `${sym} ${e.tf} ${e.dir} invalidada pelo auditor (o preço se afastou) — nenhuma entrada foi feita.`, 'info');
-  } else if (ev.type === 'expired') {
-    toast('⌛ Chamada expirada', `${sym} ${e.tf} ${e.dir} expirou sem tocar a zona (nada foi executado).`, 'info');
-  }
-}
-
 /* ---------------- carregamento principal (auditor + gráfico) ---------------- */
 async function load() {
   if (state.loading) return;
+  if (Date.now() < (state.nextRetryAt || 0)) return; // backoff após falha (não martela a Binance)
   state.loading = true;
   document.body.classList.add('busy');
   setStatus('🛡️ Auditor varrendo o mercado…');
   try {
-    const auditSymbols = [...AUDIT_BASE]; // somente BTC/USDT
     const tasks = [], seen = new Set();
     const addTask = (sym, tf) => {
       const k = sym + '|' + tf;
       if (!seen.has(k)) { seen.add(k); tasks.push([sym, tf]); }
     };
-    auditSymbols.forEach(sym => { AUDIT_TFS.forEach(tf => addTask(sym, tf)); addTask(sym, '1d'); });
+    // Modo enxuto: a decisão mora no 1h (full + fechado); 4h/1d alimentam o card
+    // multi-TF; o TF em tela é só o gráfico. (15m/30m não são mais buscados.)
+    AUDIT_BASE.forEach(sym => { addTask(sym, COLH_TF); addTask(sym, '4h'); addTask(sym, '1d'); });
     addTask(state.symbol, state.tf);
 
     const fetchOne = async ([sym, tf]) => {
@@ -1323,53 +1086,58 @@ async function load() {
     pairs.forEach(([sym, tf, c]) => {
       if (!c) return;
       (bySymbol[sym] = bySymbol[sym] || {})[tf] = analyze(c, tf, state.swing);
-      // Auditoria: SÓ velas fechadas (descarta a vela em formação). Dentro da
-      // mesma vela o resultado é idêntico a cada vigília — a recomendação
-      // só pode mudar quando uma vela FECHA, nunca por tick intra-vela.
-      if (AUDIT_TFS.includes(tf) || tf === '1d') {
-        const closed = c.slice(0, -1);
+      // Auditoria: SÓ velas fechadas do 1h (decisão imune ao tick intra-vela).
+      // Cópias rasas: analyze(fechada) não pode mutar os objetos da série completa.
+      if (tf === COLH_TF) {
+        const closed = c.slice(0, -1).map(k => ({ ...k }));
         if (closed.length > 50) {
           (closedBySymbol[sym] = closedBySymbol[sym] || {})[tf] = analyze(closed, tf, state.swing);
           epochs[sym + '|' + tf] = closed[closed.length - 1].time;
         }
       }
     });
+    state._lastEpoch1h = epochs['BTCUSDT|1h'] || 0;
     const byTf = bySymbol[state.symbol] || {};
-    const res = byTf[state.tf];
-    if (!res) throw new Error('sem dados para ' + state.symbol + ' ' + state.tf + ' (tente novamente)');
-
     state.bySymbol = bySymbol;
-    colheitaCycle(bySymbol, closedBySymbol, epochs, ticker ? ticker.lastPrice : null); // gatilho/auditoria ANTES de renderizar
+    colheitaCycle(bySymbol, closedBySymbol, epochs, ticker ? ticker.lastPrice : null); // núcleo 1h ANTES de cobrar o TF em tela
 
-    const higherFor = tf => LADDER.slice(LADDER.indexOf(tf) + 1)
-      .map(t => byTf[t]).filter(Boolean)
-      .map(x => ({ tf: x.meta.tf, trend: x.trend }));
-    const score = scoreSetup(res, higherFor(state.tf));
+    // Degradação graciosa: sem o TF em tela, mostra o 1h — a decisão continua.
+    let res = byTf[state.tf];
+    const degraded = !res;
+    if (degraded) res = byTf[COLH_TF];
+    if (!res) throw new Error('sem dados do BTC 1h (tente novamente)');
+
     const multi = ['1h', '4h', '1d'].map(tf => ({ tf, trend: byTf[tf] ? byTf[tf].trend : '—' }));
 
     state.candles = res.candles; state.results = byTf; state.result = res;
-    state.multi = multi; state.ticker = ticker; state.lastScore = score;
-    state.decision = null; // recomendação é da Colheitadeira (ver renderAuditor)
+    state.multi = multi; state.ticker = ticker;
+    state.failStreak = 0; state.nextRetryAt = 0;
 
     renderTicker(ticker);
     renderTiles(res);
     renderVerdict(); // recomendação fixa do 1h — independente do TF do gráfico
     renderAuditor();
-    renderBoleta(res, score);
+    renderBoleta(res);
     renderMulti(res, multi);
     renderStruct(res);
     renderRisk(res);
     updateChart(res);
     renderJournal();
+    if (degraded) showChartMsg(`O TF ${state.tf} não respondeu agora — exibindo o 1h. A recomendação continua normal.`);
+    else $('chartMsg').hidden = true;
 
     const cycNow = activeColheitaCycle();
     const infoNow = state.colhInfo;
-    setStatus(cycNow
+    const baseStatus = cycNow
       ? `🚜 Colheitadeira: ciclo ${cycNow.dir} ${cycNow.status === 'ARMED' ? 'armado — FAÇA ISSO' : 'em auditoria'} · atualizado às ${new Date().toLocaleTimeString('pt-BR')}`
-      : `🎯 Caçador de extremos em vigília${infoNow && infoNow.extreme ? ` · sobrecompra ${infoNow.extreme.scoreOB}/100 · sobrevenda ${infoNow.extreme.scoreOS}/100` : ''}${infoNow && infoNow.rsi != null ? ` · RSI 1h ${infoNow.rsi.toFixed(0)}` : ''} · decisões no fechamento do candle 1h · atualizado às ${new Date().toLocaleTimeString('pt-BR')}`);
+      : `🎯 Caçador de extremos em vigília${infoNow && infoNow.extreme ? ` · sobrecompra ${infoNow.extreme.scoreOB}/100 · sobrevenda ${infoNow.extreme.scoreOS}/100` : ''}${infoNow && infoNow.rsi != null ? ` · RSI 1h ${infoNow.rsi.toFixed(0)}` : ''} · decisões no fechamento do candle 1h · atualizado às ${new Date().toLocaleTimeString('pt-BR')}`;
+    setStatus(baseStatus + (degraded ? ' · ⚠️ TF em tela indisponível — mostrando 1h' : ''));
     setConn(true);
   } catch (e) {
-    setStatus('Falha ao obter dados da Binance: ' + e.message, true);
+    state.failStreak = (state.failStreak || 0) + 1;
+    const delaySec = Math.min(300, VIGIL_SEC * Math.pow(2, Math.min(state.failStreak - 1, 4)));
+    state.nextRetryAt = Date.now() + delaySec * 1000;
+    setStatus(`Falha ao obter dados da Binance: ${e.message} · nova tentativa em ~${delaySec}s (ou ⟳ Atualizar)`, true);
     setConn(false);
   } finally {
     state.loading = false;
@@ -1389,32 +1157,19 @@ function restartAuto() {
 function startClock() {
   const tick = () => {
     $('clock').textContent = new Date().toLocaleTimeString('pt-BR', { timeZone: 'America/Sao_Paulo', hour12: false });
-    const last = state.candles[state.candles.length - 1];
-    if (!last) return;
-    let ms = last.time + TF_MIN[state.tf] * 60000 - Date.now();
-    if (ms < 0) ms = 0;
+    // Regressiva da DECISÃO: tempo até o próximo fechamento 1h (não do TF em tela).
+    const now = Date.now();
+    const ms = (Math.floor(now / 3600000) + 1) * 3600000 - now;
     const s = Math.floor(ms / 1000);
-    const hh = String(Math.floor(s / 3600)).padStart(2, '0');
-    const mm = String(Math.floor((s % 3600) / 60)).padStart(2, '0');
+    const mm = String(Math.floor(s / 60)).padStart(2, '0');
     const ss = String(s % 60).padStart(2, '0');
-    $('countdown').textContent = TF_MIN[state.tf] >= 1440 ? `${hh}:${mm}:${ss}` : `${mm}:${ss}`;
+    $('countdown').textContent = `${mm}:${ss}`;
   };
   tick();
   setInterval(tick, 1000);
 }
 
 /* ---------------- copiar / navegação / expandir ---------------- */
-function planToText(symbol, tf, p, sc) {
-  return [
-    `${symbol} · ${tf} · ${p.direction} (${p.poi_kind})`,
-    p.mode === 'NOW' ? 'Modo: ENTRADA AGORA (a mercado)' : `Modo: ordem limite em $${fmtP(p.entry)} (a ${(p.distPct || 0).toFixed(2)}% do preço)`,
-    `Entrada: $${fmtP(p.entry)}`,
-    `SL: $${fmtP(p.sl)}`,
-    `TP1: $${fmtP(p.tp1)}`,
-    `Gain (TP2): $${fmtP(p.tp2)}`,
-    `RR: 1:${p.rr.toFixed(2)}${sc && sc.grade && sc.grade !== '—' ? ` · Score ${sc.score} (${sc.grade})` : ''}`,
-  ].join('\n');
-}
 function copyText(txt) {
   if (navigator.clipboard && navigator.clipboard.writeText) {
     navigator.clipboard.writeText(txt)
@@ -1430,17 +1185,19 @@ function copyPlan() {
   if (!cyc) { toast('Sem ciclo ativo', 'A Colheitadeira está em vigília — nenhuma ordem para copiar.', 'info'); return; }
   copyText(ordersText(cyc));
 }
-function incumbentAsPlan(e) {
-  return {
-    direction: e.dir, poi_kind: e.poi, mode: e.mode, distPct: 0,
-    entry: e.entry, sl: e.sl, tp1: e.tp1, tp2: e.tp2, rr: e.rr,
-  };
+function syncTfButtons() {
+  document.querySelectorAll('.tf-btn').forEach(b => {
+    const on = b.dataset.tf === state.tf;
+    b.classList.toggle('active', on);
+    if (b.setAttribute) b.setAttribute('aria-pressed', on ? 'true' : 'false');
+  });
 }
 function setTf(tf) {
   if (!TFS.includes(tf)) return;
   state.tf = tf;
   state.fitNext = true;
-  document.querySelectorAll('.tf-btn').forEach(b => b.classList.toggle('active', b.dataset.tf === tf));
+  state.nextRetryAt = 0; // ação do usuário fura o backoff
+  syncTfButtons();
   savePrefs();
   load();
 }
@@ -1449,7 +1206,8 @@ function gotoCall(symbol, tf) {
   state.symbol = 'BTCUSDT';
   if (tf && TFS.includes(tf)) state.tf = tf;
   state.fitNext = true;
-  document.querySelectorAll('.tf-btn').forEach(b => b.classList.toggle('active', b.dataset.tf === state.tf));
+  state.nextRetryAt = 0;
+  syncTfButtons();
   savePrefs();
   load();
 }
@@ -1501,8 +1259,7 @@ if (typeof window !== 'undefined') window.addEventListener('DOMContentLoaded', (
   if (prefs.riskPct != null) $('riskPct').value = prefs.riskPct;
   const ovMap = { ovOB: 'ob', ovFVG: 'fvg', ovLiq: 'liq', ovBOS: 'bos', ovEMA: 'ema', ovVWAP: 'vwap', ovBB: 'bb', ovEMA20: 'ema20', ovFlush: 'flush' };
   Object.entries(ovMap).forEach(([id, key]) => { $(id).checked = !!state.overlays[key]; });
-  document.querySelectorAll('.tf-btn').forEach(b =>
-    b.classList.toggle('active', b.dataset.tf === state.tf));
+  syncTfButtons();
 
   document.querySelectorAll('.tf-btn').forEach(btn => {
     btn.addEventListener('click', () => setTf(btn.dataset.tf));
@@ -1527,24 +1284,30 @@ if (typeof window !== 'undefined') window.addEventListener('DOMContentLoaded', (
       toast('Alertas desativados', 'Notificações sonoras desligadas.', 'info');
     }
   });
-  $('refreshBtn').addEventListener('click', () => load());
+  $('refreshBtn').addEventListener('click', () => { state.nextRetryAt = 0; load(); });
+  $('jrExport').addEventListener('click', exportJournalCsv);
+  // Multi-abas: outra aba mexeu no estado salvo -> recarrega ele aqui na hora.
+  window.addEventListener('storage', e => {
+    if (e.key !== COLH_KEY) return;
+    state.colh = null; loadColheita();
+    renderVerdict(); renderAuditor(); renderBoleta(state.result); renderJournal();
+  });
   $('cycleMargin').value = state.cycleMargin;
   $('cycleMargin').addEventListener('input', e => {
     const v = parseFloat(e.target.value);
     if (v > 0) { state.cycleMargin = v; savePrefs(); }
-    if (state.result) { renderAuditor(); renderBoleta(state.result, state.lastScore); }
+    if (state.result) { renderAuditor(); renderBoleta(state.result); }
   });
   $('balance').addEventListener('input', () => { renderRisk(state.result); savePrefs(); });
   $('riskPct').addEventListener('input', () => { renderRisk(state.result); savePrefs(); });
   $('jrClear').addEventListener('click', () => {
-    saveJournal([]);
-    saveStreak(null);
     state.colh = { cycles: [], guards: freshColhGuards() };
+    state.colh.guards.lastHandledEpoch = state._lastEpoch1h || 0; // não rearmar o fechamento já tratado
     state.colhInfo = null;
     saveColheita();
     renderJournal();
     renderAuditor();
-    renderBoleta(state.result, state.lastScore);
+    renderBoleta(state.result);
     updateChart(state.result);
     toast('Diário limpo', 'O histórico de ciclos da Colheitadeira foi apagado deste navegador.', 'info');
   });
@@ -1588,11 +1351,8 @@ if (typeof window !== 'undefined') window.addEventListener('DOMContentLoaded', (
 // Exporta para testes em Node (inofensivo no navegador).
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
-    evaluateEntry, incumbentStatus, rankCmp, eligibleCall, auditCycle, commitCall,
-    zoneKeyOf, incZoneKey, limitTtl, loadStreak, saveStreak,
     loadColheita, saveColheita, activeColheitaCycle, colheitaCycle, confirmColheita, discardColheita,
     cycleAvg, cyclePnl, cycleFilledCount, nextDirective, ordersText, guardStatus, colheitaRatio, freshColhGuards,
-    renderVerdict, renderRisk,
-    MIN_SCORE, UPGRADE_MARGIN, CONFIRM_EPOCHS, LIMIT_TTL, AUDIT_TFS, loadJournal, saveJournal, state,
+    renderVerdict, renderRisk, exportJournalCsv, state,
   };
 }

@@ -24,11 +24,16 @@ async function fetchJsonTimeout(url, ms = 8000) {
 
 async function fetchKlines(symbol, tf, limit) {
   if (typeof tf === 'number') { limit = tf; tf = symbol; symbol = 'BTCUSDT'; }
-  const bases = ['https://api.binance.com', 'https://data-api.binance.vision'];
+  // Perpétuo primeiro (mesmo preço da corretora do FAÇA ISSO); spot como reserva.
+  const urls = [
+    `https://fapi.binance.com/fapi/v1/klines?symbol=${symbol}&interval=${tf}&limit=${limit}`,
+    `https://api.binance.com/api/v3/klines?symbol=${symbol}&interval=${tf}&limit=${limit}`,
+    `https://data-api.binance.vision/api/v3/klines?symbol=${symbol}&interval=${tf}&limit=${limit}`,
+  ];
   let lastErr = null;
-  for (const base of bases) {
+  for (const url of urls) {
     try {
-      const raw = await fetchJsonTimeout(`${base}/api/v3/klines?symbol=${symbol}&interval=${tf}&limit=${limit}`);
+      const raw = await fetchJsonTimeout(url);
       return raw.map(k => ({
         time: k[0],
         open: +k[1], high: +k[2], low: +k[3], close: +k[4], volume: +k[5],
@@ -39,11 +44,15 @@ async function fetchKlines(symbol, tf, limit) {
 }
 
 async function fetchTicker24h(symbol) {
-  const bases = ['https://api.binance.com', 'https://data-api.binance.vision'];
+  const urls = [
+    `https://fapi.binance.com/fapi/v1/ticker/24hr?symbol=${symbol}`,
+    `https://api.binance.com/api/v3/ticker/24hr?symbol=${symbol}`,
+    `https://data-api.binance.vision/api/v3/ticker/24hr?symbol=${symbol}`,
+  ];
   let lastErr = null;
-  for (const base of bases) {
+  for (const url of urls) {
     try {
-      const t = await fetchJsonTimeout(`${base}/api/v3/ticker/24hr?symbol=${symbol}`);
+      const t = await fetchJsonTimeout(url);
       return {
         lastPrice: +t.lastPrice, changePct: +t.priceChangePercent,
         high: +t.highPrice, low: +t.lowPrice, volume: +t.volume,
@@ -252,233 +261,6 @@ function detectTrend(candles) {
 }
 
 // --------------------------------------------------------------------------
-// POI — entrada no meio da zona (consequent encroachment, 50%)
-// --------------------------------------------------------------------------
-function findPoi(candles, trend) {
-  const n = candles.length;
-  const last = candles[n - 1];
-  const price = last.close;
-  const atr = last.atr || price * 0.003;
-  const cands = [];
-
-  // Estado da zona em relação ao preço AGORA:
-  //  - 'inside': preço dentro da zona (momento de entrada imediata)
-  //  - 'ahead' : preço ainda não chegou (aguardando pullback)
-  //  - 'reacted': preço já tocou a zona nas últimas 40 velas e já reagiu/saiu (momento passou)
-  //  - 'passed' : preço já atravessou a zona (consumida)
-  function zoneState(idx, top, bottom, dirSign) {
-    if (price >= bottom && price <= top) return 'inside';
-    let lastInside = -1;
-    for (let k = idx + 1; k < n; k++) {
-      if (candles[k].low <= top && candles[k].high >= bottom) lastInside = k;
-    }
-    const beyond = dirSign === 1 ? price > top + 0.5 * atr : price < bottom - 0.5 * atr;
-    if (lastInside >= 0 && n - 1 - lastInside < 40 && beyond) return 'reacted';
-    if (dirSign === 1 ? price < bottom : price > top) return 'passed';
-    return 'ahead';
-  }
-
-  function push(kind, dir, dirSign, idx, top, bottom) {
-    const st = zoneState(idx, top, bottom, dirSign);
-    if (st === 'reacted' || st === 'passed') return; // zona gasta: o momento já passou
-    const distZone = st === 'inside' ? 0 : Math.abs(price - (dirSign === 1 ? top : bottom));
-    cands.push({
-      direction: dir, kind, index: idx, state: st, distZone,
-      entry: (top + bottom) / 2, top, bottom,
-    });
-  }
-
-  candles.forEach((c, idx) => {
-    if (c.ob && !c.obMit) {
-      if (trend === 'ALTA' && c.ob === 1) push('Order Block', 'LONG', 1, idx, c.obTop, c.obBottom);
-      else if (trend === 'BAIXA' && c.ob === -1) push('Order Block', 'SHORT', -1, idx, c.obTop, c.obBottom);
-    }
-    if (c.fvg && !c.fvgMit) {
-      if (trend === 'ALTA' && c.fvg === 1) push('FVG', 'LONG', 1, idx, c.fvgTop, c.fvgBottom);
-      else if (trend === 'BAIXA' && c.fvg === -1) push('FVG', 'SHORT', -1, idx, c.fvgTop, c.fvgBottom);
-    }
-  });
-
-  if (!cands.length) return null;
-  // Zona mais próxima do preço atual (dentro da zona = distância zero);
-  // desempate: Order Block antes de FVG; depois, a mais recente.
-  cands.sort((a, b) =>
-    a.distZone - b.distZone ||
-    (a.kind === 'Order Block' ? 0 : 1) - (b.kind === 'Order Block' ? 0 : 1) ||
-    b.index - a.index);
-  return cands[0];
-}
-
-// --------------------------------------------------------------------------
-// Alvo (próxima liquidez/estrutura) e estrutura recente
-// --------------------------------------------------------------------------
-function findTarget(candles, dir, entry) {
-  let best = null;
-  candles.forEach(c => {
-    if (dir === 'LONG' && c.liq === 1 && c.liqLevel > entry) best = best == null ? c.liqLevel : Math.min(best, c.liqLevel);
-    if (dir === 'SHORT' && c.liq === -1 && c.liqLevel < entry) best = best == null ? c.liqLevel : Math.max(best, c.liqLevel);
-    if (dir === 'LONG' && c.shl === 1 && c.shlLevel > entry) best = best == null ? c.shlLevel : Math.min(best, c.shlLevel);
-    if (dir === 'SHORT' && c.shl === -1 && c.shlLevel < entry) best = best == null ? c.shlLevel : Math.max(best, c.shlLevel);
-  });
-  return best;
-}
-
-function latestStructure(candles, window = 60) {
-  const start = Math.max(0, candles.length - window);
-  for (let i = candles.length - 1; i >= start; i--) {
-    if (candles[i].structDir) return candles[i].structDir;
-  }
-  return null;
-}
-
-// --------------------------------------------------------------------------
-// Plano de trade + filtro de qualidade (RR ≥ 1:2 obrigatório)
-// SL estrutural: além da zona do POI + colchão de 0,5×ATR (lado correto!)
-// --------------------------------------------------------------------------
-function buildPlan(candles, trend, poi) {
-  const last = candles[candles.length - 1];
-  const price = last.close, atr = last.atr, rsi = last.rsi;
-
-  if (!poi) {
-    return { valid: false, direction: 'NONE',
-      boleta: 'AGUARDAR — Sem POI ativo (Order Blocks/FVG já consumidos, atravessados ou distantes).' };
-  }
-  const dir = poi.direction;
-  const inZone = price >= poi.bottom && price <= poi.top;
-  let mode, entry;
-
-  if (inZone) {
-    // Preço DENTRO da zona agora → entrada imediata a mercado, no preço atual.
-    mode = 'NOW'; entry = price;
-  } else if (dir === 'LONG') {
-    if (price < poi.bottom)
-      return { valid: false, direction: 'NONE', boleta: 'AGUARDAR — POI de compra já foi atravessado (o momento passou).' };
-    mode = 'LIMIT'; entry = poi.entry;
-    const distPct = (price - entry) / price * 100;
-    if (price - entry > Math.max(3 * atr, price * 0.02))
-      return { valid: false, direction: 'NONE', boleta: `AGUARDAR — POI de compra a ${distPct.toFixed(2)}% do preço atual (distante demais para uma ordem limite útil).` };
-  } else {
-    if (price > poi.top)
-      return { valid: false, direction: 'NONE', boleta: 'AGUARDAR — POI de venda já foi atravessado (o momento passou).' };
-    mode = 'LIMIT'; entry = poi.entry;
-    const distPct = (entry - price) / price * 100;
-    if (entry - price > Math.max(3 * atr, price * 0.02))
-      return { valid: false, direction: 'NONE', boleta: `AGUARDAR — POI de venda a ${distPct.toFixed(2)}% do preço atual (distante demais para uma ordem limite útil).` };
-  }
-
-  let sl, risk, tp1;
-  if (dir === 'LONG') { sl = poi.bottom - atr * 0.5; risk = entry - sl; tp1 = entry + risk; }
-  else { sl = poi.top + atr * 0.5; risk = sl - entry; tp1 = entry - risk; }
-  if (risk <= 0)
-    return { valid: false, direction: 'NONE', boleta: 'AGUARDAR — Zona de interesse inválida (risco zero).' };
-
-  const target = findTarget(candles, dir, entry);
-  let tp2, rr;
-  if (target != null) {
-    tp2 = target;
-    rr = Math.abs(tp2 - entry) / risk;
-    if (rr < 2) { tp2 = entry + (dir === 'LONG' ? risk * 2 : -risk * 2); rr = 2; }
-  } else {
-    tp2 = entry + (dir === 'LONG' ? risk * 2 : -risk * 2); rr = 2;
-  }
-
-  const struct = latestStructure(candles);
-  const notes = [];
-  if (!((struct === 1 && dir === 'LONG') || (struct === -1 && dir === 'SHORT')))
-    notes.push('Sem BOS/CHoCH recente na direção do trade — confluência de estrutura fraca.');
-  if (dir === 'LONG' && rsi > 75) notes.push(`RSI alto (${rsi.toFixed(0)}) — possível exaustão compradora.`);
-  if (dir === 'SHORT' && rsi < 25) notes.push(`RSI baixo (${rsi.toFixed(0)}) — possível exaustão vendedora.`);
-
-  if (rr < 2)
-    return { valid: false, direction: 'NONE', boleta: `AGUARDAR — RR ${rr.toFixed(2)} < 1:2. Setup não compensa o risco.` };
-
-  const rPct = risk / entry;
-  const lev = rPct < 0.003 ? '10x – 20x' : rPct < 0.006 ? '5x – 10x' : '5x';
-  const distPct = Math.abs(entry - price) / price * 100;
-  return {
-    valid: true, direction: dir, order_type: mode === 'NOW' ? 'Mercado' : 'Limite',
-    mode, distPct: +distPct.toFixed(2),
-    entry, sl, tp1, tp2,
-    rr: +rr.toFixed(2), leverage: lev, poi_kind: poi.kind, notes,
-  };
-}
-
-// --------------------------------------------------------------------------
-// Score de confluência (0–100) — qualidade do setup em itens auditáveis
-// --------------------------------------------------------------------------
-function scoreSetup(res, multi) {
-  const { candles, trend, poi, plan } = res;
-  const last = candles[candles.length - 1];
-  const price = last.close;
-  const items = [];
-  const structDir = latestStructure(candles, 40);
-  const distPoi = poi ? Math.abs(poi.entry - price) / price : null;
-
-  if (!plan.valid) {
-    items.push({ label: trend === 'ALTA' ? 'Tendência de alta definida' : trend === 'BAIXA' ? 'Tendência de baixa definida' : 'Tendência indefinida (RANGE)', ok: trend !== 'RANGE' });
-    items.push({ label: poi ? `POI (${poi.kind}) a ${(distPoi * 100).toFixed(2)}% do preço` : 'Sem POI ativo (zonas já consumidas ou distantes)', ok: !!poi && distPoi <= 0.03 });
-    items.push({ label: 'BOS/CHoCH recente alinhado ao POI', ok: !!poi && ((poi.direction === 'LONG' && structDir === 1) || (poi.direction === 'SHORT' && structDir === -1)) });
-    items.push({ label: 'Setup completo com RR ≥ 1:2', ok: false });
-    return { valid: false, score: 0, grade: '—', items };
-  }
-
-  const dir = plan.direction, s = dir === 'LONG' ? 1 : -1;
-  let raw = 0; const MAX = 110;
-  const add = (label, pts, max, ok) => { raw += pts; items.push({ label, ok, pts, max }); };
-
-  const structOk = structDir === s;
-  add(structOk ? 'BOS/CHoCH recente na direção do trade' : 'Sem BOS/CHoCH recente na direção (estrutura fraca)', structOk ? 25 : 0, 25, structOk);
-
-  let htfOk = 0, htfTot = 0;
-  (multi || []).forEach(m => {
-    if (m.trend === 'ALTA' || m.trend === 'BAIXA') {
-      htfTot++;
-      if ((dir === 'LONG' && m.trend === 'ALTA') || (dir === 'SHORT' && m.trend === 'BAIXA')) htfOk++;
-    }
-  });
-  const htfPts = htfTot ? Math.round(20 * htfOk / htfTot) : 0;
-  add(htfTot ? `Confluência HTF: ${htfOk}/${htfTot} timeframes maiores alinhados` : 'Confluência HTF indisponível', htfPts, 20, htfTot > 0 && htfOk === htfTot);
-
-  const dPct = distPoi == null ? 1 : distPoi;
-  const poiPts = dPct <= 0.002 ? 15 : dPct <= 0.005 ? 10 : dPct <= 0.01 ? 5 : 0;
-  add(`POI a ${(dPct * 100).toFixed(2)}% do preço atual`, poiPts, 15, poiPts >= 10);
-
-  const r = last.rsi, rsiOk = r != null && r >= 35 && r <= 65;
-  add(`RSI ${r != null ? r.toFixed(0) : '—'} em zona de pullback (35–65)`, rsiOk ? 10 : 0, 10, rsiOk);
-
-  const mh = last.macdHist, macdOk = mh != null && s * mh > 0;
-  add(`MACD: histograma ${mh == null ? '—' : mh >= 0 ? 'positivo' : 'negativo'}`, macdOk ? 10 : 0, 10, macdOk);
-
-  const vwOk = last.vwap != null && ((dir === 'LONG' && price > last.vwap) || (dir === 'SHORT' && price < last.vwap));
-  add(dir === 'LONG' ? 'Preço acima da VWAP (viés comprador)' : 'Preço abaixo da VWAP (viés vendedor)', vwOk ? 10 : 0, 10, vwOk);
-
-  const rrPts = plan.rr >= 3 ? 10 : plan.rr >= 2.4 ? 6 : 3;
-  add(`Risk/Reward 1:${plan.rr.toFixed(2)} até o alvo institucional`, rrPts, 10, plan.rr >= 2.4);
-
-  const swept = candles.slice(-25).some(c => c.liq === -s);
-  add('Sweep de liquidez recente contra o trade', swept ? 10 : 0, 10, swept);
-
-  const score = Math.max(0, Math.min(100, Math.round(raw / MAX * 100)));
-  const grade = score >= 85 ? 'A+' : score >= 70 ? 'A' : score >= 55 ? 'B' : score >= 40 ? 'C' : 'D';
-  return { valid: true, score, grade, items, raw, max: MAX };
-}
-
-// --------------------------------------------------------------------------
-// Multi-timeframe: tendência dos tempos gráficos maiores
-// --------------------------------------------------------------------------
-async function multiTfAnalysis(symbol, swing = 5, tfs = ['1h', '4h', '1d']) {
-  return Promise.all(tfs.map(async tf => {
-    try {
-      const c = await fetchKlines(symbol, tf, 300);
-      const r = analyze(c, tf, swing);
-      return { tf, trend: r.trend, lastClose: r.meta.last_close };
-    } catch (e) {
-      return { tf, trend: '—', lastClose: null };
-    }
-  }));
-}
-
-// --------------------------------------------------------------------------
 // Calculadora de risco (tamanho, margem e preço de liquidação estimado)
 // --------------------------------------------------------------------------
 function riskCalculator(balance, riskPct, entry, sl, dir) {
@@ -534,6 +316,13 @@ function analyze(candles, tf = '15m', swing = 5) {
     c.vwap = vwArr[i];
     c.shl = c.shl || 0; c.fvg = c.fvg || 0; c.ob = c.ob || 0; c.liq = c.liq || 0;
   });
+  // Reset: analyze pode rodar sobre objetos já marcados (full × fechada) —
+  // flags antigas não podem vazar entre séries.
+  candles.forEach(c => {
+    c.shl = 0; c.shlLevel = null; c.fvg = 0; c.fvgTop = null; c.fvgBottom = null; c.fvgMit = false;
+    c.ob = 0; c.obTop = null; c.obBottom = null; c.obMit = false;
+    c.liq = 0; c.liqLevel = null; c.bos = 0; c.choch = 0; c.structDir = 0;
+  });
   computeSwing(candles, swing);
   computeFVG(candles);
   computeOB(candles);
@@ -541,8 +330,6 @@ function analyze(candles, tf = '15m', swing = 5) {
   computeStructure(candles);
 
   const trend = detectTrend(candles);
-  const poi = findPoi(candles, trend);
-  const plan = buildPlan(candles, trend, poi);
   const last = candles[candles.length - 1];
   const meta = {
     tf, limit: candles.length,
@@ -551,48 +338,7 @@ function analyze(candles, tf = '15m', swing = 5) {
     macdHist: last.macdHist, vwap: last.vwap,
     trend, updated: new Date().toLocaleString('pt-BR'),
   };
-  return { candles, trend, poi, plan, meta, ema: emaArr, ema20: ema20Arr, bb: bbArr, rsi: rsiArr, macd: m, vwap: vwArr };
-}
-
-// --------------------------------------------------------------------------
-// Decisão automática: varre os timeframes e escolhe o MELHOR próximo trade.
-// Entrada: mapa { tf: resultadoDeAnalyze }. Saída: { chosen, candidates, nearestMiss }.
-// --------------------------------------------------------------------------
-function pickNextTrade(byTf, symbol) {
-  const LADDER = ['1m', '5m', '15m', '30m', '1h', '4h', '1d'];
-  const DECISION_TFS = ['5m', '15m', '30m', '1h', '4h'];
-  const candidates = [];
-  for (const tf of DECISION_TFS) {
-    const r = byTf && byTf[tf];
-    if (!r || !r.plan || !r.plan.valid) continue;
-    const higher = LADDER.slice(LADDER.indexOf(tf) + 1)
-      .map(t => byTf[t]).filter(Boolean)
-      .map(x => ({ tf: x.meta.tf, trend: x.trend }));
-    const sc = scoreSetup(r, higher);
-    candidates.push({
-      tf, trend: r.trend, plan: r.plan, poi: r.poi, res: r,
-      score: sc.score, grade: sc.grade, scoreItems: sc.items,
-      mode: r.plan.mode, distPct: r.plan.distPct, rr: r.plan.rr,
-    });
-  }
-  // Ranking: maior score; desempate: AGORA > PROGRAMADA; mais perto; maior RR.
-  candidates.sort((a, b) =>
-    b.score - a.score ||
-    (a.mode === 'NOW' ? 0 : 1) - (b.mode === 'NOW' ? 0 : 1) ||
-    a.distPct - b.distPct ||
-    b.rr - a.rr);
-  let nearestMiss = null;
-  if (!candidates.length && byTf) {
-    let bestD = Infinity;
-    for (const tf of DECISION_TFS) {
-      const r = byTf[tf];
-      if (r && r.poi) {
-        const d = Math.abs(r.poi.entry - r.meta.last_close) / r.meta.last_close;
-        if (d < bestD) { bestD = d; nearestMiss = { tf, kind: r.poi.kind, distPct: d * 100, boleta: r.plan.boleta }; }
-      }
-    }
-  }
-  return { symbol, chosen: candidates[0] || null, candidates, nearestMiss };
+  return { candles, trend, meta, ema: emaArr, ema20: ema20Arr, bb: bbArr, rsi: rsiArr, macd: m, vwap: vwArr };
 }
 
 // --------------------------------------------------------------------------
@@ -615,15 +361,6 @@ const COLH = {
   TIME_STOP_H: 72, COOLDOWN_H: 6, DAY_GUARD_PCT: -8, CASCADE_PCT: 12,
   REARM_LONG_RSI: 40, REARM_SHORT_RSI: 60, COST_PCT: 0.07,
 };
-function colheitaSignal(res) {
-  if (!res || !res.meta) return null;
-  const m = res.meta;
-  if (m.rsi == null || m.bbLower == null || m.bbUpper == null) return null;
-  const base = { rsi: m.rsi, close: m.last_close, bbLower: m.bbLower, bbUpper: m.bbUpper, ema20: m.ema20 };
-  if (m.rsi <= COLH.RSI_LONG && m.last_close < m.bbLower) return { dir: 'LONG', ...base };
-  if (m.rsi >= COLH.RSI_SHORT && m.last_close > m.bbUpper) return { dir: 'SHORT', ...base };
-  return null;
-}
 function stepQty(qty, step = COLH.STEP) {
   return Math.round(Math.floor(qty / step) * step * 1e6) / 1e6;
 }
@@ -799,17 +536,6 @@ function latestFlushPattern(candles) {
     recPct: +recPct.toFixed(1), score,
   };
 }
-function flushSignal(res) {
-  if (!res || !res.candles) return null;
-  const p = latestFlushPattern(res.candles);
-  if (!p || !p.fresh) return null;
-  return {
-    dir: p.dir === 'DOWN' ? 'LONG' : 'SHORT', close: p.close, rsi: p.rsi,
-    source: 'FLUSH', legPct: p.legPct, flushPct: p.flushPct, pattern: p,
-  };
-}
-
-
 // --------------------------------------------------------------------------
 // EXTREMÔMETRO — score multi-indicador de sobrecompra/sobrevenda (1h fechado)
 // Objetivo do app: pegar PICOS de movimento e operar a REVERSÃO.
@@ -914,15 +640,6 @@ function extremeAt(candles, ind, i) {
       (c.close < bbL || z <= -2.2 || stretchDnPct >= 1.2),
   };
 }
-function extremeSignal(res) {
-  if (!res || !res.candles || res.candles.length < 40) return null;
-  const candles = res.candles;
-  const e = extremeAt(candles, extremeIndicators(candles), candles.length - 1);
-  if (!e) return null;
-  if (e.triggerOB) return { dir: 'SHORT', close: e.close, rsi: e.rsi, source: 'EXTREMO', side: 'OB', score: e.scoreOB, items: e.itemsOB, z: e.z, stretchPct: e.stretchUpPct };
-  if (e.triggerOS) return { dir: 'LONG', close: e.close, rsi: e.rsi, source: 'EXTREMO', side: 'OS', score: e.scoreOS, items: e.itemsOS, z: e.z, stretchPct: e.stretchDnPct };
-  return null;
-}
 function detectExtremeEvents(candles) {
   if (!candles || candles.length < 40) return [];
   const ind = extremeIndicators(candles);
@@ -939,11 +656,10 @@ function detectExtremeEvents(candles) {
 // Exporta para testes em Node (inofensivo no navegador).
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
-    fetchKlines, fetchTicker24h, analyze, riskCalculator, detectTrend, buildPlan, findPoi,
-    macd, vwap, scoreSetup, multiTfAnalysis, pickNextTrade, ema, rsi, atr,
-    bollinger, COLH, colheitaSignal, buildLadder, stepQty, ret24h,
-    atrSMA, FLUSH_CFG, detectFlushes, latestFlushPattern, flushSignal,
-    EXTREMO_CFG, extremeIndicators, extremeAt, extremeSignal, detectExtremeEvents,
+    fetchKlines, fetchTicker24h, analyze, riskCalculator, detectTrend,
+    macd, vwap, ema, rsi, atr, bollinger,
+    COLH, buildLadder, stepQty, ret24h,
+    atrSMA, FLUSH_CFG, detectFlushes, latestFlushPattern,
+    EXTREMO_CFG, extremeIndicators, extremeAt, detectExtremeEvents,
   };
 }
-

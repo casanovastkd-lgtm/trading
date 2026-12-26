@@ -78,7 +78,20 @@ mostra dados reais assim que você o abre, em qualquer dispositivo.
   continua como camada de *análise auxiliar* do operador. Botão **⛶ Expandir**
   (ou dois cliques) para tela cheia.
 
-## 🚀 Deploy (GitHub Pages — grátis, 1 clique)
+## 🧪 Testes e backtest
+
+- **Testes automatizados** (`tests/`, Node puro, sem dependências): sintaxe + suítes do
+  Extremômetro, Colheitadeira (escada/fills/saídas/guardas), flush/topo, regressão de
+  "TF não muda a recomendação", rearm após reload e simulação de navegador.
+  Rodam em CI a cada push/PR (`.github/workflows/ci.yml`). Local: `for t in tests/test_*.js; do node "$t"; done`
+- **Backtest histórico** (`backtest.js`): simula Extremômetro + escada + guardas sobre
+  klines 1h reais com fees (e funding opcional), imprime razão colheita:disjuntor,
+  expectancy, drawdown e grade de sensibilidade:
+  `node backtest.js --from 2020-01-01` (busca na Binance, perp com fallback spot)
+  ou `node backtest.js --csv klines1h.csv --sens`.
+- Auditoria de código completa em [`AUDIT.md`](AUDIT.md).
+
+## 🚀 Deploy (GitHub Pages — só a partir da `main`, com CI verde)
 
 O workflow `.github/workflows/deploy.yml` publica automaticamente a cada push
 para `main` (e para esta branch). Só falta **ativar uma vez** no repositório:
