@@ -36,6 +36,10 @@ mostra dados reais assim que você o abre, em qualquer dispositivo.
   Entrada/SL/TP1/TP2 — com zoom/pan e crosshair magnético.
 - **Score de confluência 0–100 (A+ a D)** com checklist auditável por setup
   (estrutura, HTF, distância do POI, RSI, MACD, VWAP, RR, sweep).
+- **Modos de entrada claros e acionáveis:** `AGORA` (preço dentro da zona →
+  a mercado), `PROGRAMADA` (ordem limite no POI, só se estiver perto) ou
+  `AGUARDAR` (zona já consumida/atravessada ou distante demais). Zonas que o
+  preço já tocou e reagiu são descartadas — nada de "momento que já passou".
 - **Confluência multi-timeframe** automática (1h/4h/1d).
 - **Multi-ativo:** BTC, ETH, SOL, BNB, XRP e DOGE/USDT, com ticker 24h ao vivo.
 - **Alertas:** auto-atualização configurável + notificação (toast, som e
