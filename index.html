@@ -31,7 +31,7 @@
       </div>
       <div>
         <div class="brand-name">BTC <span>Institutional Vision</span></div>
-        <div class="brand-sub">TERMINAL SMC · SEM IA · BINANCE AO VIVO</div>
+        <div class="brand-sub">CAÇADOR DE EXTREMOS · REVERSÃO 1H · BTC PERP</div>
       </div>
     </div>
 
@@ -76,7 +76,7 @@
       <label class="pill-toggle"><input type="checkbox" id="ovVWAP" checked /><span>VWAP</span></label>
       <label class="pill-toggle"><input type="checkbox" id="ovBB" checked /><span>Bollinger 2.6σ</span></label>
       <label class="pill-toggle"><input type="checkbox" id="ovEMA20" checked /><span>EMA20</span></label>
-      <label class="pill-toggle"><input type="checkbox" id="ovFlush" checked /><span>Flushes</span></label>
+      <label class="pill-toggle"><input type="checkbox" id="ovFlush" checked /><span>Extremos</span></label>
     </div>
 
     <div class="sep"></div>
@@ -84,7 +84,7 @@
     <button id="alertsBtn" class="btn-ghost" title="Avisar (toast + notificação + som) quando a Colheitadeira agir">🔔 Alertas</button>
     <label class="cycle-input" title="Margem total do ciclo da Colheitadeira (alavancagem 5x isolada)">🚜 Ciclo
       <input id="cycleMargin" type="number" value="200" min="20" step="10" /> USDT</label>
-    <span id="auditorPill" class="auditor-pill">🚜 COLHEITADEIRA · INICIANDO…</span>
+    <span id="auditorPill" class="auditor-pill">🎯 EXTREMOS · INICIANDO…</span>
     <button id="refreshBtn" class="btn-ghost" title="Atualizar agora (o auditor já trabalha sozinho)">⟳ Atualizar</button>
   </div>
   <div id="status" class="status"></div>
@@ -123,14 +123,14 @@
 
     <aside class="side">
       <div class="card decision-card" id="decisionCard">
-        <div class="label" style="margin-bottom:8px">🚜 COLHEITADEIRA · reversão à média 1h (BTC perpétuo)</div>
-        <div class="muted">Auditor iniciando — gatilho: RSI14 ≤18 + fechamento abaixo da BB inferior (LONG) ou RSI14 ≥82 + acima da superior (SHORT), só em candle 1h fechado.</div>
+        <div class="label" style="margin-bottom:8px">🎯 CAÇADOR DE EXTREMOS · reversão contra o movimento (BTC perp 1h)</div>
+        <div class="muted">Extremômetro multi-indicador (RSI + Bollinger/z + stretch vs EMA20 + pernada + clímax + MACD + volume): sobrecompra extrema → VENDA 📸 · sobrevenda extrema → COMPRA, só no fechamento do candle 1h.</div>
       </div>
 
       <div class="card verdict-card" id="verdictCard">
         <div class="verdict-top">
           <div>
-            <div class="label">Leitura do movimento · flush &amp; recover (1h)</div>
+            <div class="label">Extremômetro · sobrecompra/sobrevenda (1h)</div>
             <div id="verdictState" class="verdict-state">AGUARDAR</div>
             <div id="verdictSub" class="verdict-sub">Aguardando análise…</div>
           </div>
@@ -174,7 +174,7 @@
 
       <div class="card">
         <div class="jr-head">
-          <h3>📒 Ciclos da Colheitadeira</h3>
+          <h3>📒 Operações reversas (extremos)</h3>
           <button id="jrClear" class="btn-mini">Limpar</button>
         </div>
         <div id="jrStats" class="jr-stats"></div>
@@ -190,7 +190,7 @@
 
   <div id="toasts" class="toasts"></div>
 
-  <script src="engine.js?v=13"></script>
-  <script src="app.js?v=13"></script>
+  <script src="engine.js?v=14"></script>
+  <script src="app.js?v=14"></script>
 </body>
 </html>
