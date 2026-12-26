@@ -60,8 +60,12 @@ mostra dados reais assim que você o abre, em qualquer dispositivo.
   impulsiva de 36h, candle de clímax, MACD exausto e volume de clímax.
   **Sobrecompra ≥70 + RSI ≥75 → VENDA** (o trade da foto 📸); **sobrevenda
   ≥70 + RSI ≤25 → COMPRA**. O padrão flush/clímax (TOPO&FLUSH/FUNDO&RECOVERY)
-  entra como contexto confirmado no ciclo, e os extremos históricos são
-  marcados no gráfico; o card “Extremômetro” mostra os dois scores e os
+  entra como contexto confirmado no ciclo. As decisões só armam com
+  **confluência S/R**: zonas horizontais de suporte/resistência (clusters de
+  swing tocados ≥2×) são plotadas no gráfico e o extremo precisa tocar uma
+  delas (PLENA/FORTE ≤1,5×ATR) — o ciclo nasce com stop estrutural da zona e
+  alvo na zona oposta, e o histórico marca só as entradas confluentes
+  (VENDA/COMPRA); o card “Extremômetro” mostra os dois scores e os
   componentes ao vivo. **Trocar o timeframe do gráfico não muda a
   recomendação**: veredito, card do ciclo, boleta e calculadora são fixos no
   fechamento de 1h (outros TFs são só leitura visual do gráfico). A mecânica

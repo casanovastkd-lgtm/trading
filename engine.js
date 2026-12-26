@@ -640,6 +640,95 @@ function extremeAt(candles, ind, i) {
       (c.close < bbL || z <= -2.2 || stretchDnPct >= 1.2),
   };
 }
+// --------------------------------------------------------------------------
+// ZONAS DE SUPORTE/RESISTÊNCIA (1h): clusters de swing highs/lows tocados
+// >=2 vezes viram bandas horizontais. A decisão de reversão só arma com
+// CONFLUÊNCIA: a extrema do candle de clímax tocando/perto de uma zona
+// (PLENA <=0,5xATR, FORTE <=1,5xATR; FRACA/NENHUMA não arma).
+// --------------------------------------------------------------------------
+function detectSRZones(candles, opts) {
+  const o = Object.assign({ lookback: 300, minTouches: 2, maxZones: 8, swingL: 5 }, opts || {});
+  if (!candles || candles.length < 60) return [];
+  const win = candles.slice(-o.lookback);
+  const n = win.length, L = o.swingL;
+  const atrArr = atrSMA(win, 14);
+  let atrRef = 0;
+  for (let i = atrArr.length - 1; i >= 0; i--) { if (atrArr[i]) { atrRef = atrArr[i]; break; } }
+  if (!(atrRef > 0)) atrRef = win[n - 1].close * 0.003;
+  const levels = [];
+  for (let i = L; i < n - L; i++) {
+    let isHigh = true, isLow = true;
+    for (let j = i - L; j <= i + L; j++) {
+      if (win[j].high > win[i].high) isHigh = false;
+      if (win[j].low < win[i].low) isLow = false;
+    }
+    if (isHigh) levels.push({ price: win[i].high, idx: i, type: 'high' });
+    else if (isLow) levels.push({ price: win[i].low, idx: i, type: 'low' });
+  }
+  if (levels.length < 4) return [];
+  levels.sort((a, b) => a.price - b.price);
+  const tol = 0.5 * atrRef;
+  const clusters = [];
+  let cur = [levels[0]];
+  for (let i = 1; i < levels.length; i++) {
+    if (levels[i].price - levels[i - 1].price <= tol) cur.push(levels[i]);
+    else { clusters.push(cur); cur = [levels[i]]; }
+  }
+  clusters.push(cur);
+  const zones = [];
+  for (const cl of clusters) {
+    if (cl.length < o.minTouches) continue;
+    let top = -Infinity, bottom = Infinity, lastIdx = 0;
+    cl.forEach(lv => { top = Math.max(top, lv.price); bottom = Math.min(bottom, lv.price); lastIdx = Math.max(lastIdx, lv.idx); });
+    let mid = (top + bottom) / 2;
+    const minW = 0.3 * atrRef;
+    if (top - bottom < minW) { top = mid + minW / 2; bottom = mid - minW / 2; }
+    zones.push({
+      top, bottom, mid: (top + bottom) / 2, touches: cl.length,
+      lastIdx, lastTime: win[lastIdx].time,
+      strength: cl.length * 10 + (lastIdx / n) * 5,
+    });
+  }
+  zones.sort((a, b) => b.strength - a.strength);
+  return zones.slice(0, o.maxZones).sort((a, b) => a.mid - b.mid);
+}
+function srConfluence(zones, price, dir, atr, rangePx) {
+  // Distância do RANGE do candle de clímax {lo,hi} (ou de um preço pontual, na
+  // vigília) até a banda: sobreposição de intervalos = distância zero.
+  const lo = rangePx == null ? price : (typeof rangePx === 'object' ? rangePx.lo : rangePx);
+  const hi = rangePx == null ? price : (typeof rangePx === 'object' ? rangePx.hi : rangePx);
+  const ref = hi;
+  const none = { grade: 'NENHUMA', zone: null, distAtr: Infinity, distPct: Infinity, side: null, role: null };
+  if (!zones || !zones.length || !(price > 0)) return none;
+  const atrSafe = atr > 0 ? atr : price * 0.003;
+  const pref = side => dir === 'SHORT' ? (side === 'dentro' ? 0 : side === 'acima' ? 1 : 2)
+                                  : dir === 'LONG' ? (side === 'dentro' ? 0 : side === 'abaixo' ? 1 : 2) : 0;
+  let best = null;
+  for (const z of zones) {
+    const dist = hi < z.bottom ? z.bottom - hi : lo > z.top ? lo - z.top : 0;
+    const side = dist === 0 ? 'dentro' : (z.bottom > hi ? 'acima' : 'abaixo'); // posição da ZONA vs preço
+    const cand = { zone: z, dist, side, pref: pref(side) };
+    if (!best || cand.dist < best.dist - 1e-9 ||
+        (Math.abs(cand.dist - best.dist) <= 1e-9 && (cand.pref < best.pref || (cand.pref === best.pref && z.touches > best.zone.touches)))) best = cand;
+  }
+  if (!best) return none;
+  const distAtr = best.dist / atrSafe;
+  return {
+    grade: distAtr <= 0.5 ? 'PLENA' : distAtr <= 1.5 ? 'FORTE' : distAtr <= 3 ? 'FRACA' : 'NENHUMA',
+    zone: best.zone, distAtr, distPct: best.dist / price * 100, side: best.side,
+    role: dir === 'SHORT' ? 'Resistência' : dir === 'LONG' ? 'Suporte' : (best.zone.mid >= price ? 'Resistência' : 'Suporte'),
+  };
+}
+function srTargetZone(zones, price, dir) {
+  // Zona-alvo do lado oposto: SHORT vende rumo ao suporte abaixo; LONG compra rumo à resistência acima.
+  if (!zones || !zones.length) return null;
+  if (dir === 'SHORT') {
+    const below = zones.filter(z => z.mid < price).sort((a, b) => b.mid - a.mid);
+    return below[0] || null;
+  }
+  const above = zones.filter(z => z.mid > price).sort((a, b) => a.mid - b.mid);
+  return above[0] || null;
+}
 function detectExtremeEvents(candles) {
   if (!candles || candles.length < 40) return [];
   const ind = extremeIndicators(candles);
@@ -661,5 +750,6 @@ if (typeof module !== 'undefined' && module.exports) {
     COLH, buildLadder, stepQty, ret24h,
     atrSMA, FLUSH_CFG, detectFlushes, latestFlushPattern,
     EXTREMO_CFG, extremeIndicators, extremeAt, detectExtremeEvents,
+    detectSRZones, srConfluence, srTargetZone,
   };
 }
