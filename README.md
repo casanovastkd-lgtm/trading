@@ -54,9 +54,15 @@ mostra dados reais assim que você o abre, em qualquer dispositivo.
   encroachment).
 
 - **🚜 COLHEITADEIRA (auditor de decisão, zero clique):** reversão à média em
-  extremos de **1h** no BTC perpétuo. Gatilho em candle **fechado**: RSI14 ≤18 +
-  fechamento abaixo da Bollinger(20, 2,6σ) = LONG (compra o pânico); RSI ≥82 +
-  acima da superior = SHORT (vende a euforia). O app arma o **FAÇA ISSO** com a
+  extremos de **1h** no BTC perpétuo. Dois gatilhos em candle **fechado** (mesma
+  escada/economia): **(1) EXTREMO** — RSI14 ≤18 + fechamento abaixo da
+  Bollinger(20, 2,6σ) = LONG (compra o pânico); RSI ≥82 + acima da superior =
+  SHORT; **(2) FLUSH&RECOVER** (padrão “foto”: pernada impulsiva → candle
+  climático de flush contrário ≥1,2% de corpo e ≥1,6×ATR fechando na extrema,
+  com RSI em crash/spike — dispara no fechamento do flush, antes da
+  recuperação completar; o espelho vende a euforia). O card “Leitura do
+  movimento” classifica o padrão ao vivo (pernada → flush → recuperação) e os
+  flushes históricos são marcados no gráfico. O app arma o **FAÇA ISSO** com a
   escada retrocarregada (C1 base 10% · C2 −1,5% 17,5% · C3 −3,5% 27,5% · C4 −6%
   45% da margem do ciclo, isolada 5x, quantidades no step 0,001) + disjuntor
   STOP-MARKET a ±8,5% da base; o operador posiciona uma vez e confirma, e o app

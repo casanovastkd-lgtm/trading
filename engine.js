@@ -654,11 +654,145 @@ function ret24h(candles) {
   return prev > 0 ? (last / prev - 1) * 100 : null;
 }
 
+// --------------------------------------------------------------------------
+// FLUSH & RECOVER (padrão "foto"): pernada impulsiva → candle climático de
+// flush contrário (corpo grande, fechamento na extrema, ≥1,6×ATR, RSI em
+// crash/spike) → recuperação segurando a extrema / recomprando o meio do
+// corpo. DOWN = capitulação após pernada de alta (fade LONG); UP = euforia
+// após pernada de baixa (fade SHORT).
+// --------------------------------------------------------------------------
+function atrSMA(candles, period = 14) {
+  const out = new Array(candles.length).fill(null);
+  const trs = [];
+  for (let i = 0; i < candles.length; i++) {
+    if (i === 0) { trs.push(candles[0].high - candles[0].low); continue; }
+    const c = candles[i], p = candles[i - 1];
+    trs.push(Math.max(c.high - c.low, Math.abs(c.high - p.close), Math.abs(c.low - p.close)));
+  }
+  for (let i = 0; i < candles.length; i++) {
+    const a = Math.max(0, i - period + 1);
+    let s = 0;
+    for (let j = a; j <= i; j++) s += trs[j];
+    out[i] = s / (i - a + 1);
+  }
+  return out;
+}
+const FLUSH_CFG = {
+  LEG_LOOKBACK: 36, LEG_MIN_PCT: 2.0, BODY_MIN_PCT: 1.2, DISP_MIN_PCT: 1.0,
+  RANGE_MIN_PCT: 1.5, ATR_MULT_MIN: 1.6, CLOSE_EXTREME_FRAC: 0.30,
+};
+function detectFlushes(candles) {
+  const out = [];
+  if (!candles || candles.length < 40) return out;
+  const closes = candles.map(c => c.close);
+  const rsiArr = rsi(closes, 14);
+  const atrArr = atrSMA(candles, 14);
+  const cfg = FLUSH_CFG;
+  for (let f = cfg.LEG_LOOKBACK; f < candles.length; f++) {
+    const c = candles[f], prev = candles[f - 1];
+    const range = c.high - c.low;
+    if (range <= 0 || !atrArr[f]) continue;
+    const atrMult = range / atrArr[f];
+    let lo = Infinity, hi = -Infinity;
+    for (let j = f - cfg.LEG_LOOKBACK; j < f; j++) {
+      if (candles[j].low < lo) lo = candles[j].low;
+      if (candles[j].high > hi) hi = candles[j].high;
+    }
+    const legPct = (hi / lo - 1) * 100;
+    if (legPct < cfg.LEG_MIN_PCT) continue;
+    // O flush precisa fazer NOVA extrema (12 candles) — a vela de recuperação
+    // do evento em V não é um flush oposto novo.
+    let lo12 = Infinity, hi12 = -Infinity;
+    for (let j = Math.max(0, f - 12); j < f; j++) {
+      if (candles[j].low < lo12) lo12 = candles[j].low;
+      if (candles[j].high > hi12) hi12 = candles[j].high;
+    }
+    const lastF = out[out.length - 1];
+    const echoOfLast = lastF && (f - lastF.index) <= 2;
+    const r = rsiArr[f], rPrev = rsiArr[f - 1];
+    const rangePct = range / c.close * 100;
+    // DOWN flush (capitulação) → fade LONG
+    const bodyDown = (c.open - c.close) / c.open * 100;
+    const dispDown = (prev.close - c.close) / prev.close * 100;
+    const rsiCrash = r != null && (r <= 45 || (rPrev != null && r - rPrev <= -15));
+    if (c.close < c.open && bodyDown >= cfg.BODY_MIN_PCT && dispDown >= cfg.DISP_MIN_PCT &&
+        rangePct >= cfg.RANGE_MIN_PCT && atrMult >= cfg.ATR_MULT_MIN &&
+        (c.close - c.low) / range <= cfg.CLOSE_EXTREME_FRAC &&
+        prev.close >= lo * 1.02 && rsiCrash && c.low < lo12 &&
+        !(echoOfLast && lastF.dir === 'UP')) {
+      out.push({
+        index: f, time: c.time, dir: 'DOWN', legPct, flushPct: bodyDown, dispPct: dispDown,
+        rangePct, atrMult, rsi: r, open: c.open, high: c.high, low: c.low, close: c.close,
+      });
+      continue;
+    }
+    // UP flush (euforia) → fade SHORT
+    const bodyUp = (c.close - c.open) / c.open * 100;
+    const dispUp = (c.close - prev.close) / prev.close * 100;
+    const rsiSpike = r != null && (r >= 55 || (rPrev != null && r - rPrev >= 15));
+    if (c.close > c.open && bodyUp >= cfg.BODY_MIN_PCT && dispUp >= cfg.DISP_MIN_PCT &&
+        rangePct >= cfg.RANGE_MIN_PCT && atrMult >= cfg.ATR_MULT_MIN &&
+        (c.high - c.close) / range <= cfg.CLOSE_EXTREME_FRAC &&
+        prev.close <= hi * 0.98 && rsiSpike && c.high > hi12 &&
+        !(echoOfLast && lastF.dir === 'DOWN')) {
+      out.push({
+        index: f, time: c.time, dir: 'UP', legPct, flushPct: bodyUp, dispPct: dispUp,
+        rangePct, atrMult, rsi: r, open: c.open, high: c.high, low: c.low, close: c.close,
+      });
+    }
+  }
+  return out;
+}
+function latestFlushPattern(candles) {
+  const fl = detectFlushes(candles);
+  if (!fl.length) return null;
+  const p = fl[fl.length - 1];
+  const lastIdx = candles.length - 1;
+  const age = lastIdx - p.index;
+  if (age > 30) return null;
+  const midpoint = (p.open + p.close) / 2;
+  let stage = 'flush';
+  if (age > 0) {
+    const later = candles.slice(p.index + 1);
+    if (p.dir === 'DOWN') {
+      if (later.some(k => k.low < p.low * 0.997)) stage = 'failed';
+      else if (later.some(k => k.close >= midpoint)) stage = 'recovered';
+      else stage = 'recovering';
+    } else {
+      if (later.some(k => k.high > p.high * 1.003)) stage = 'failed';
+      else if (later.some(k => k.close <= midpoint)) stage = 'recovered';
+      else stage = 'recovering';
+    }
+  }
+  const body = Math.abs(p.open - p.close);
+  const lastClose = candles[lastIdx].close;
+  const recPct = body > 0
+    ? (p.dir === 'DOWN' ? (lastClose - midpoint) / body * 100 : (midpoint - lastClose) / body * 100)
+    : 0;
+  let score = Math.min(35, p.legPct * 8) + Math.min(35, p.flushPct * 12);
+  score += stage === 'recovered' ? 30 : stage === 'recovering' ? 18 : stage === 'flush' ? 10 : 0;
+  score = Math.max(0, Math.min(100, Math.round(score)));
+  return {
+    ...p, age, stage, midpoint, fresh: age === 0,
+    recPct: +recPct.toFixed(1), score,
+  };
+}
+function flushSignal(res) {
+  if (!res || !res.candles) return null;
+  const p = latestFlushPattern(res.candles);
+  if (!p || !p.fresh) return null;
+  return {
+    dir: p.dir === 'DOWN' ? 'LONG' : 'SHORT', close: p.close, rsi: p.rsi,
+    source: 'FLUSH', legPct: p.legPct, flushPct: p.flushPct, pattern: p,
+  };
+}
+
 // Exporta para testes em Node (inofensivo no navegador).
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
     fetchKlines, fetchTicker24h, analyze, riskCalculator, detectTrend, buildPlan, findPoi,
     macd, vwap, scoreSetup, multiTfAnalysis, pickNextTrade, ema, rsi, atr,
     bollinger, COLH, colheitaSignal, buildLadder, stepQty, ret24h,
+    atrSMA, FLUSH_CFG, detectFlushes, latestFlushPattern, flushSignal,
   };
 }
