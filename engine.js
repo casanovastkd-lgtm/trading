@@ -1,19 +1,20 @@
 /*
  * engine.js — BTC Institutional Vision (Web, sem IA)
- * Análise 100% em código (sem IA). Roda no navegador e busca BTCUSDT na Binance.
- * Port fiel da lógica de analysis_engine.py (SMC + indicadores clássicos).
+ * Análise 100% em código (sem IA). Roda no navegador e busca cripto na Binance.
+ * SMC puro (Order Blocks, FVG, Liquidez, BOS/CHoCH) + RSI/EMA/ATR/MACD/VWAP,
+ * score de confluência, análise multi-timeframe e plano com RR mínimo 1:2.
  */
 
 // --------------------------------------------------------------------------
-// Coleta de dados (Binance pública — CORS liberado)
+// Coleta de dados (Binance pública — CORS liberado, com endpoint reserva)
 // --------------------------------------------------------------------------
-async function fetchKlines(tf, limit) {
-  // Tenta o endpoint principal e, se falhar, o espelho público de dados da Binance.
+async function fetchKlines(symbol, tf, limit) {
+  if (typeof tf === 'number') { limit = tf; tf = symbol; symbol = 'BTCUSDT'; }
   const bases = ['https://api.binance.com', 'https://data-api.binance.vision'];
   let lastErr = null;
   for (const base of bases) {
     try {
-      const url = `${base}/api/v3/klines?symbol=BTCUSDT&interval=${tf}&limit=${limit}`;
+      const url = `${base}/api/v3/klines?symbol=${symbol}&interval=${tf}&limit=${limit}`;
       const res = await fetch(url);
       if (!res.ok) throw new Error('HTTP ' + res.status);
       const raw = await res.json();
@@ -21,11 +22,26 @@ async function fetchKlines(tf, limit) {
         time: k[0],
         open: +k[1], high: +k[2], low: +k[3], close: +k[4], volume: +k[5],
       }));
-    } catch (e) {
-      lastErr = e;
-    }
+    } catch (e) { lastErr = e; }
   }
-  throw lastErr || new Error('Falha ao buscar dados da Binance');
+  throw lastErr || new Error('Falha ao buscar klines da Binance');
+}
+
+async function fetchTicker24h(symbol) {
+  const bases = ['https://api.binance.com', 'https://data-api.binance.vision'];
+  let lastErr = null;
+  for (const base of bases) {
+    try {
+      const res = await fetch(`${base}/api/v3/ticker/24hr?symbol=${symbol}`);
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      const t = await res.json();
+      return {
+        lastPrice: +t.lastPrice, changePct: +t.priceChangePercent,
+        high: +t.highPrice, low: +t.lowPrice, volume: +t.volume,
+      };
+    } catch (e) { lastErr = e; }
+  }
+  throw lastErr || new Error('Falha ao buscar ticker da Binance');
 }
 
 // --------------------------------------------------------------------------
@@ -89,6 +105,28 @@ function atr(candles, period = 14) {
   return out;
 }
 
+function macd(close, fast = 12, slow = 26, signal = 9) {
+  const ef = ema(close, fast), es = ema(close, slow);
+  const line = close.map((_, i) => ef[i] - es[i]);
+  const sig = ema(line, signal);
+  const hist = line.map((v, i) => v - sig[i]);
+  return { line, signal: sig, hist };
+}
+
+function vwap(candles) {
+  // VWAP ancorado no dia (UTC): reseta à virada do dia.
+  const out = new Array(candles.length).fill(null);
+  let pv = 0, vol = 0, curDay = null;
+  candles.forEach((c, i) => {
+    const day = Math.floor(c.time / 86400000);
+    if (day !== curDay) { curDay = day; pv = 0; vol = 0; }
+    const tp = (c.high + c.low + c.close) / 3;
+    pv += tp * c.volume; vol += c.volume;
+    out[i] = vol > 0 ? pv / vol : null;
+  });
+  return out;
+}
+
 // --------------------------------------------------------------------------
 // Smart Money Concepts
 // --------------------------------------------------------------------------
@@ -113,7 +151,6 @@ function computeFVG(candles) {
       c.fvg = -1; c.fvgTop = candles[i + 1].high; c.fvgBottom = candles[i - 1].low;
     }
   }
-  // Mitigação: preço retorna e preenche o gap.
   for (let j = 0; j < candles.length; j++) {
     if (!candles[j].fvg) continue;
     const top = candles[j].fvgTop, bot = candles[j].fvgBottom, dir = candles[j].fvg;
@@ -140,7 +177,6 @@ function computeOB(candles) {
       }
     }
   }
-  // Mitigação: varredura do POI (preço retorna e "consome" o bloco).
   for (let j = 0; j < candles.length; j++) {
     if (!candles[j].ob) continue;
     const top = candles[j].obTop, bot = candles[j].obBottom, dir = candles[j].ob;
@@ -207,23 +243,25 @@ function detectTrend(candles) {
 }
 
 // --------------------------------------------------------------------------
-// POI
+// POI — entrada no meio da zona (consequent encroachment, 50%)
 // --------------------------------------------------------------------------
 function findPoi(candles, trend, maxDistPct = 0.03) {
   const price = candles[candles.length - 1].close;
   const cands = [];
   candles.forEach((c, idx) => {
     if (c.ob && !c.obMit) {
+      const mid = (c.obTop + c.obBottom) / 2;
       if (trend === 'ALTA' && c.ob === 1 && c.obTop < price)
-        cands.push({ direction: 'LONG', kind: 'Order Block', index: idx, entry: c.obBottom, top: c.obTop, bottom: c.obBottom });
+        cands.push({ direction: 'LONG', kind: 'Order Block', index: idx, entry: mid, top: c.obTop, bottom: c.obBottom });
       else if (trend === 'BAIXA' && c.ob === -1 && c.obBottom > price)
-        cands.push({ direction: 'SHORT', kind: 'Order Block', index: idx, entry: c.obTop, top: c.obTop, bottom: c.obBottom });
+        cands.push({ direction: 'SHORT', kind: 'Order Block', index: idx, entry: mid, top: c.obTop, bottom: c.obBottom });
     }
     if (c.fvg && !c.fvgMit) {
+      const mid = (c.fvgTop + c.fvgBottom) / 2;
       if (trend === 'ALTA' && c.fvg === 1 && c.fvgTop < price)
-        cands.push({ direction: 'LONG', kind: 'FVG', index: idx, entry: c.fvgBottom, top: c.fvgTop, bottom: c.fvgBottom });
+        cands.push({ direction: 'LONG', kind: 'FVG', index: idx, entry: mid, top: c.fvgTop, bottom: c.fvgBottom });
       else if (trend === 'BAIXA' && c.fvg === -1 && c.fvgBottom > price)
-        cands.push({ direction: 'SHORT', kind: 'FVG', index: idx, entry: c.fvgTop, top: c.fvgTop, bottom: c.fvgBottom });
+        cands.push({ direction: 'SHORT', kind: 'FVG', index: idx, entry: mid, top: c.fvgTop, bottom: c.fvgBottom });
     }
   });
   if (!cands.length) return null;
@@ -257,7 +295,8 @@ function latestStructure(candles, window = 60) {
 }
 
 // --------------------------------------------------------------------------
-// Plano de trade + filtro de qualidade
+// Plano de trade + filtro de qualidade (RR ≥ 1:2 obrigatório)
+// SL estrutural: além da zona do POI + colchão de 0,5×ATR (lado correto!)
 // --------------------------------------------------------------------------
 function buildPlan(candles, trend, poi) {
   const last = candles[candles.length - 1];
@@ -269,13 +308,14 @@ function buildPlan(candles, trend, poi) {
   }
   const dir = poi.direction, entry = poi.entry;
   if (dir === 'LONG' && entry >= price)
-    return { valid: false, direction: 'NONE', boleta: 'AGUARDAR — Preço já está acima do POI de compra (sem pullback).' };
+    return { valid: false, direction: 'NONE', boleta: 'AGUARDAR — Preço já está abaixo do POI de compra (sem pullback).' };
   if (dir === 'SHORT' && entry <= price)
-    return { valid: false, direction: 'NONE', boleta: 'AGUARDAR — Preço já está abaixo do POI de venda (sem pullback).' };
+    return { valid: false, direction: 'NONE', boleta: 'AGUARDAR — Preço já está acima do POI de venda (sem pullback).' };
 
   let sl, risk, tp1;
-  if (dir === 'LONG') { sl = poi.top + atr * 0.5; risk = sl - entry; tp1 = entry + risk; }
-  else { sl = poi.bottom - atr * 0.5; risk = entry - sl; tp1 = entry - risk; }
+  if (dir === 'LONG') { sl = poi.bottom - atr * 0.5; risk = entry - sl; tp1 = entry + risk; }
+  else { sl = poi.top + atr * 0.5; risk = sl - entry; tp1 = entry - risk; }
+  if (risk <= 0) return { valid: false, direction: 'NONE', boleta: 'AGUARDAR — Zona de interesse inválida (risco zero).' };
 
   const target = findTarget(candles, dir, entry);
   let tp2, rr;
@@ -306,16 +346,97 @@ function buildPlan(candles, trend, poi) {
 }
 
 // --------------------------------------------------------------------------
-// Calculadora de risco
+// Score de confluência (0–100) — qualidade do setup em itens auditáveis
 // --------------------------------------------------------------------------
-function riskCalculator(balance, riskPct, entry, sl) {
+function scoreSetup(res, multi) {
+  const { candles, trend, poi, plan } = res;
+  const last = candles[candles.length - 1];
+  const price = last.close;
+  const items = [];
+  const structDir = latestStructure(candles, 40);
+  const distPoi = poi ? Math.abs(poi.entry - price) / price : null;
+
+  if (!plan.valid) {
+    items.push({ label: trend === 'ALTA' ? 'Tendência de alta definida' : trend === 'BAIXA' ? 'Tendência de baixa definida' : 'Tendência indefinida (RANGE)', ok: trend !== 'RANGE' });
+    items.push({ label: poi ? `POI (${poi.kind}) a ${(distPoi * 100).toFixed(2)}% do preço` : 'Sem POI (Order Block/FVG) disponível', ok: !!poi && distPoi <= 0.03 });
+    items.push({ label: 'BOS/CHoCH recente alinhado ao POI', ok: !!poi && ((poi.direction === 'LONG' && structDir === 1) || (poi.direction === 'SHORT' && structDir === -1)) });
+    items.push({ label: 'Setup completo com RR ≥ 1:2', ok: false });
+    return { valid: false, score: 0, grade: '—', items };
+  }
+
+  const dir = plan.direction, s = dir === 'LONG' ? 1 : -1;
+  let raw = 0; const MAX = 110;
+  const add = (label, pts, max, ok) => { raw += pts; items.push({ label, ok, pts, max }); };
+
+  const structOk = structDir === s;
+  add(structOk ? 'BOS/CHoCH recente na direção do trade' : 'Sem BOS/CHoCH recente na direção (estrutura fraca)', structOk ? 25 : 0, 25, structOk);
+
+  let htfOk = 0, htfTot = 0;
+  (multi || []).forEach(m => {
+    if (m.trend === 'ALTA' || m.trend === 'BAIXA') {
+      htfTot++;
+      if ((dir === 'LONG' && m.trend === 'ALTA') || (dir === 'SHORT' && m.trend === 'BAIXA')) htfOk++;
+    }
+  });
+  const htfPts = htfTot ? Math.round(20 * htfOk / htfTot) : 0;
+  add(htfTot ? `Confluência HTF: ${htfOk}/${htfTot} timeframes maiores alinhados` : 'Confluência HTF indisponível', htfPts, 20, htfTot > 0 && htfOk === htfTot);
+
+  const dPct = distPoi == null ? 1 : distPoi;
+  const poiPts = dPct <= 0.002 ? 15 : dPct <= 0.005 ? 10 : dPct <= 0.01 ? 5 : 0;
+  add(`POI a ${(dPct * 100).toFixed(2)}% do preço atual`, poiPts, 15, poiPts >= 10);
+
+  const r = last.rsi, rsiOk = r != null && r >= 35 && r <= 65;
+  add(`RSI ${r != null ? r.toFixed(0) : '—'} em zona de pullback (35–65)`, rsiOk ? 10 : 0, 10, rsiOk);
+
+  const mh = last.macdHist, macdOk = mh != null && s * mh > 0;
+  add(`MACD: histograma ${mh == null ? '—' : mh >= 0 ? 'positivo' : 'negativo'}`, macdOk ? 10 : 0, 10, macdOk);
+
+  const vwOk = last.vwap != null && ((dir === 'LONG' && price > last.vwap) || (dir === 'SHORT' && price < last.vwap));
+  add(dir === 'LONG' ? 'Preço acima da VWAP (viés comprador)' : 'Preço abaixo da VWAP (viés vendedor)', vwOk ? 10 : 0, 10, vwOk);
+
+  const rrPts = plan.rr >= 3 ? 10 : plan.rr >= 2.4 ? 6 : 3;
+  add(`Risk/Reward 1:${plan.rr.toFixed(2)} até o alvo institucional`, rrPts, 10, plan.rr >= 2.4);
+
+  const swept = candles.slice(-25).some(c => c.liq === -s);
+  add('Sweep de liquidez recente contra o trade', swept ? 10 : 0, 10, swept);
+
+  const score = Math.max(0, Math.min(100, Math.round(raw / MAX * 100)));
+  const grade = score >= 85 ? 'A+' : score >= 70 ? 'A' : score >= 55 ? 'B' : score >= 40 ? 'C' : 'D';
+  return { valid: true, score, grade, items, raw, max: MAX };
+}
+
+// --------------------------------------------------------------------------
+// Multi-timeframe: tendência dos tempos gráficos maiores
+// --------------------------------------------------------------------------
+async function multiTfAnalysis(symbol, swing = 5, tfs = ['1h', '4h', '1d']) {
+  return Promise.all(tfs.map(async tf => {
+    try {
+      const c = await fetchKlines(symbol, tf, 300);
+      const r = analyze(c, tf, swing);
+      return { tf, trend: r.trend, lastClose: r.meta.last_close };
+    } catch (e) {
+      return { tf, trend: '—', lastClose: null };
+    }
+  }));
+}
+
+// --------------------------------------------------------------------------
+// Calculadora de risco (tamanho, margem e preço de liquidação estimado)
+// --------------------------------------------------------------------------
+function riskCalculator(balance, riskPct, entry, sl, dir) {
   const riskUsdt = balance * riskPct / 100;
   const perUnit = Math.abs(entry - sl);
-  if (perUnit <= 0) return { riskUsdt: 0, sizeBtc: 0, notional: 0, leverage: 0 };
-  const sizeBtc = riskUsdt / perUnit;
-  const notional = sizeBtc * entry;
-  const leverage = notional / balance;
-  return { riskUsdt, sizeBtc, notional, leverage };
+  if (perUnit <= 0 || entry <= 0) return { riskUsdt, size: 0, sizeBtc: 0, notional: 0, leverage: 0, margin: 0, liqPrice: null };
+  const size = riskUsdt / perUnit;
+  const notional = size * entry;
+  const leverage = balance > 0 ? notional / balance : 0;
+  const margin = leverage > 0 ? notional / leverage : 0;
+  let liqPrice = null;
+  if (dir && leverage > 1) {
+    const mmr = 0.005; // margem de manutenção aprox. (estimativa)
+    liqPrice = dir === 'SHORT' ? entry * (1 + 1 / leverage - mmr) : entry * (1 - 1 / leverage + mmr);
+  }
+  return { riskUsdt, size, sizeBtc: size, notional, leverage, margin, liqPrice };
 }
 
 // --------------------------------------------------------------------------
@@ -326,8 +447,12 @@ function analyze(candles, tf = '15m', swing = 5) {
   const emaArr = ema(close, 50);
   const rsiArr = rsi(close, 14);
   const atrArr = atr(candles, 14);
+  const m = macd(close);
+  const vwArr = vwap(candles);
   candles.forEach((c, i) => {
     c.ema = emaArr[i]; c.rsi = rsiArr[i]; c.atr = atrArr[i];
+    c.macd = m.line[i]; c.macdSignal = m.signal[i]; c.macdHist = m.hist[i];
+    c.vwap = vwArr[i];
     c.shl = c.shl || 0; c.fvg = c.fvg || 0; c.ob = c.ob || 0; c.liq = c.liq || 0;
   });
   computeSwing(candles, swing);
@@ -343,12 +468,16 @@ function analyze(candles, tf = '15m', swing = 5) {
   const meta = {
     tf, limit: candles.length,
     last_close: last.close, rsi: last.rsi, ema50: last.ema, atr: last.atr,
+    macdHist: last.macdHist, vwap: last.vwap,
     trend, updated: new Date().toLocaleString('pt-BR'),
   };
-  return { candles, trend, poi, plan, meta, ema: emaArr, rsi: rsiArr };
+  return { candles, trend, poi, plan, meta, ema: emaArr, rsi: rsiArr, macd: m, vwap: vwArr };
 }
 
 // Exporta para testes em Node (inofensivo no navegador).
 if (typeof module !== 'undefined' && module.exports) {
-  module.exports = { fetchKlines, analyze, riskCalculator, detectTrend, buildPlan, findPoi };
+  module.exports = {
+    fetchKlines, fetchTicker24h, analyze, riskCalculator, detectTrend, buildPlan, findPoi,
+    macd, vwap, scoreSetup, multiTfAnalysis, ema, rsi, atr,
+  };
 }
