@@ -1,0 +1,26 @@
+name: CI (sintaxe + testes)
+
+on:
+  push:
+    branches: [main, 'arena/**']
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Sintaxe
+        run: |
+          node --check engine.js
+          node --check app.js
+          node --check backtest.js
+      - name: Testes
+        run: |
+          for t in tests/test_*.js; do echo "== $t"; node "$t" || exit 1; done

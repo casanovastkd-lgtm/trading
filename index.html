@@ -3,8 +3,9 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>BTC Institutional Vision — Terminal SMC</title>
-  <meta name="description" content="Terminal de análise SMC para cripto: Order Blocks, FVG, liquidez, BOS/CHoCH, confluência multi-timeframe com score, decisão automática do próximo trade plotada no gráfico, alertas e diário com estatísticas. Sem IA, dados ao vivo da Binance." />
+  <title>Caçador de Extremos · BTC/USDT 1h — reversão por Extremômetro</title>
+  <meta name="description" content="Caçador de Extremos: BTC/USDT perpétuo 1h. O Extremômetro multi-indicador (RSI + Bollinger/z + stretch vs EMA20 + pernada + clímax + MACD + volume) detecta sobrecompra/sobrevenda extrema no fechamento e arma a reversão com escada, disjuntor e guardas. SMC visual de apoio, dados ao vivo da Binance, sem IA." />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://unpkg.com https://cdnjs.cloudflare.com; style-src 'self' https://fonts.googleapis.com 'unsafe-inline'; font-src https://fonts.gstatic.com; connect-src https://fapi.binance.com https://api.binance.com https://data-api.binance.vision; img-src 'self' data:; object-src 'none'; base-uri 'self'" />
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230b0e11'/%3E%3Crect x='13' y='24' width='11' height='24' rx='2' fill='%230ecb81'/%3E%3Crect x='40' y='16' width='11' height='22' rx='2' fill='%23f6465d'/%3E%3C/svg%3E" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -12,6 +13,7 @@
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
+  <noscript><div style="padding:16px;margin:16px;background:#3a2b00;border:1px solid #F0B90B;border-radius:8px;color:#ffd75e;font-family:system-ui,sans-serif">🎯 O Caçador de Extremos precisa de JavaScript para buscar os dados da Binance e avaliar o Extremômetro. Ative o JavaScript e recarregue a página.</div></noscript>
   <div class="glow glow-a"></div>
   <div class="glow glow-b"></div>
 
@@ -46,7 +48,7 @@
 
       <div class="clockbox">
         <div id="clock" class="mono">--:--:--</div>
-        <div class="clock-sub">Brasília · fecha em <span id="countdown" class="mono">--:--</span></div>
+        <div class="clock-sub">Brasília · fecha 1h (decisão) em <span id="countdown" class="mono">--:--</span></div>
       </div>
 
       <div class="conn"><span id="connDot" class="dot ok"></span><span id="connTxt">Binance</span></div>
@@ -175,10 +177,10 @@
       <div class="card">
         <div class="jr-head">
           <h3>📒 Operações reversas (extremos)</h3>
-          <button id="jrClear" class="btn-mini">Limpar</button>
+          <span><button id="jrExport" class="btn-mini" title="Baixar o diário de ciclos em CSV">⬇ CSV</button> <button id="jrClear" class="btn-mini">Limpar</button></span>
         </div>
         <div id="jrStats" class="jr-stats"></div>
-        <div id="jrList"><div class="muted">Nenhum sinal registrado ainda. O próximo trade decidido entra aqui automaticamente.</div></div>
+        <div id="jrList"><div class="muted">Carregando o diário de operações reversas…</div></div>
       </div>
     </aside>
   </main>
@@ -190,7 +192,7 @@
 
   <div id="toasts" class="toasts"></div>
 
-  <script src="engine.js?v=15"></script>
-  <script src="app.js?v=15"></script>
+  <script src="engine.js?v=16"></script>
+  <script src="app.js?v=16"></script>
 </body>
 </html>
