@@ -3,57 +3,195 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>BTC Institutional Vision (Web, sem IA)</title>
+  <title>BTC Institutional Vision — Terminal SMC</title>
+  <meta name="description" content="Terminal de análise SMC para cripto: Order Blocks, FVG, liquidez, BOS/CHoCH, confluência multi-timeframe com score, alertas e diário com estatísticas. Sem IA, dados ao vivo da Binance." />
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230b0e11'/%3E%3Crect x='13' y='24' width='11' height='24' rx='2' fill='%230ecb81'/%3E%3Crect x='40' y='16' width='11' height='22' rx='2' fill='%23f6465d'/%3E%3C/svg%3E" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600;700&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="styles.css" />
-  <script src="https://cdn.plot.ly/plotly-2.35.2.min.js" charset="utf-8"></script>
 </head>
 <body>
+  <div class="glow glow-a"></div>
+  <div class="glow glow-b"></div>
+
+  <!-- ============ TOPO ============ -->
   <header class="topbar">
-    <div>
-      <h1 class="bin-title">📈 BTC Institutional Vision</h1>
-      <div class="subtitle">Smart Money Concepts puro em código — sem IA, sem custo (Binance pública)</div>
+    <div class="brand">
+      <div class="logo">
+        <svg viewBox="0 0 48 48" width="40" height="40" aria-hidden="true">
+          <rect x="1" y="1" width="46" height="46" rx="11" fill="#12161c" stroke="#232a33"/>
+          <line x1="13" y1="12" x2="13" y2="38" stroke="#0ecb81" stroke-width="2.4"/>
+          <rect x="8" y="18" width="10" height="16" rx="2" fill="#0ecb81"/>
+          <line x1="30" y1="9" x2="30" y2="30" stroke="#f6465d" stroke-width="2.4"/>
+          <rect x="25" y="13" width="10" height="14" rx="2" fill="#f6465d"/>
+          <line x1="22" y1="30" x2="22" y2="42" stroke="#F0B90B" stroke-width="2.4"/>
+          <rect x="17" y="33" width="10" height="7" rx="2" fill="#F0B90B"/>
+        </svg>
+      </div>
+      <div>
+        <div class="brand-name">BTC <span>Institutional Vision</span></div>
+        <div class="brand-sub">TERMINAL SMC · SEM IA · BINANCE AO VIVO</div>
+      </div>
     </div>
-    <div class="price-box">
-      <div class="label">Último Preço</div>
-      <div id="price" class="value mono">—</div>
+
+    <div class="top-right">
+      <select id="symbolSel" class="symbol-sel" title="Ativo">
+        <option value="BTCUSDT">BTC/USDT</option>
+        <option value="ETHUSDT">ETH/USDT</option>
+        <option value="SOLUSDT">SOL/USDT</option>
+        <option value="BNBUSDT">BNB/USDT</option>
+        <option value="XRPUSDT">XRP/USDT</option>
+        <option value="DOGEUSDT">DOGE/USDT</option>
+      </select>
+
+      <div class="tickerbox">
+        <div class="ticker-line">
+          <span id="price" class="price mono">—</span>
+          <span id="chg24" class="chg neutral">—</span>
+        </div>
+        <div class="ticker-sub mono"><span id="hi24">24h H —</span><span id="lo24">24h L —</span></div>
+      </div>
+
+      <div class="clockbox">
+        <div id="clock" class="mono">--:--:--</div>
+        <div class="clock-sub">Brasília · fecha em <span id="countdown" class="mono">--:--</span></div>
+      </div>
+
+      <div class="conn"><span id="connDot" class="dot ok"></span><span id="connTxt">Binance</span></div>
     </div>
   </header>
 
-  <div class="controls card">
-    <label>Timeframe
-      <select id="tf"></select>
-    </label>
-    <label>Swing SMC: <span id="swingVal">5</span>
-      <input id="swing" type="range" min="3" max="12" value="5" step="1" />
-    </label>
-    <button id="analyzeBtn" class="btn">🔍 Analisar BTC/USDT</button>
-    <div id="status" class="status"></div>
-  </div>
-
-  <div class="metrics">
-    <div class="card"><div class="label">Estrutura</div><span id="trend" class="badge badge-range">RANGE →</span></div>
-    <div class="card"><div class="label">RSI (14)</div><div id="rsi" class="value mono">—</div></div>
-    <div class="card"><div class="label">EMA50</div><div id="ema" class="value mono">—</div></div>
-    <div class="card"><div class="label">ATR (14)</div><div id="atr" class="value mono">—</div></div>
-  </div>
-  <div id="meta" class="caption"></div>
-
-  <div id="chart" class="card"></div>
-
-  <div id="boleta"></div>
-
-  <div class="card">
-    <h3>🧮 Calculadora de Risco</h3>
-    <div class="risk-inputs">
-      <label>Banca (USDT)<input id="balance" type="number" value="1000" min="10" step="50" /></label>
-      <label>Risco por trade (%)<input id="risk" type="number" value="1" min="0.1" max="10" step="0.1" /></label>
+  <!-- ============ TOOLBAR ============ -->
+  <div class="toolbar card">
+    <div class="tf-group" id="tfGroup">
+      <button class="tf-btn" data-tf="1m">1m</button>
+      <button class="tf-btn" data-tf="5m">5m</button>
+      <button class="tf-btn" data-tf="15m">15m</button>
+      <button class="tf-btn" data-tf="30m">30m</button>
+      <button class="tf-btn" data-tf="1h">1h</button>
+      <button class="tf-btn" data-tf="4h">4h</button>
+      <button class="tf-btn" data-tf="1d">1d</button>
     </div>
-    <div id="riskOut" class="risk-out"></div>
+
+    <div class="sep"></div>
+
+    <div class="ov-group">
+      <label class="pill-toggle"><input type="checkbox" id="ovOB" checked /><span>Order Blocks</span></label>
+      <label class="pill-toggle"><input type="checkbox" id="ovFVG" checked /><span>FVG</span></label>
+      <label class="pill-toggle"><input type="checkbox" id="ovLiq" checked /><span>Liquidez</span></label>
+      <label class="pill-toggle"><input type="checkbox" id="ovBOS" checked /><span>BOS/CHoCH</span></label>
+      <label class="pill-toggle"><input type="checkbox" id="ovEMA" checked /><span>EMA50</span></label>
+      <label class="pill-toggle"><input type="checkbox" id="ovVWAP" checked /><span>VWAP</span></label>
+    </div>
+
+    <div class="sep"></div>
+
+    <label class="ctl">Swing <b id="swingVal" class="mono">5</b>
+      <input id="swingRange" type="range" min="3" max="12" step="1" value="5" />
+    </label>
+    <label class="ctl">Auto
+      <select id="autoSel">
+        <option value="0">Manual</option>
+        <option value="15">15s</option>
+        <option value="30" selected>30s</option>
+        <option value="60">60s</option>
+      </select>
+    </label>
+    <button id="alertsBtn" class="btn-ghost" title="Avisar (toast + notificação + som) quando surgir um setup válido">🔔 Alertas</button>
+    <button id="analyzeBtn" class="btn-primary">Analisar</button>
   </div>
+  <div id="status" class="status"></div>
+
+  <!-- ============ CORPO ============ -->
+  <main class="layout">
+    <section class="chart-col">
+      <div class="card chart-card">
+        <div class="chart-head">
+          <div id="chartTitle" class="chart-title">BTC/USDT · 15m</div>
+          <div id="ohlcLegend" class="ohlc mono"></div>
+        </div>
+        <div id="chart"></div>
+        <div id="chartMsg" class="chart-msg" hidden></div>
+      </div>
+
+      <div class="tiles">
+        <div class="tile card"><div class="label">Estrutura</div><span id="tTrend" class="badge badge-range">—</span></div>
+        <div class="tile card">
+          <div class="label">RSI (14)</div>
+          <div id="tRsi" class="tile-val mono">—</div>
+          <div class="mini-bar"><i id="rsiBar"></i></div>
+        </div>
+        <div class="tile card"><div class="label">EMA50</div><div id="tEma" class="tile-val mono">—</div><div id="tEmaDist" class="tile-sub mono">—</div></div>
+        <div class="tile card"><div class="label">ATR (14)</div><div id="tAtr" class="tile-val mono">—</div><div id="tAtrPct" class="tile-sub mono">—</div></div>
+        <div class="tile card"><div class="label">MACD</div><div id="tMacd" class="tile-val mono">—</div><div id="tMacdSub" class="tile-sub">—</div></div>
+        <div class="tile card"><div class="label">VWAP (dia)</div><div id="tVwap" class="tile-val mono">—</div><div id="tVwapDist" class="tile-sub mono">—</div></div>
+      </div>
+    </section>
+
+    <aside class="side">
+      <div class="card verdict-card" id="verdictCard">
+        <div class="verdict-top">
+          <div>
+            <div class="label">Veredito do modelo</div>
+            <div id="verdictState" class="verdict-state">AGUARDAR</div>
+            <div id="verdictSub" class="verdict-sub">Aguardando análise…</div>
+          </div>
+          <div class="score-box">
+            <div id="scoreGrade" class="score-grade">—</div>
+            <div class="score-num mono"><span id="scoreNum">–</span><small>/100</small></div>
+          </div>
+        </div>
+        <div class="score-track"><div id="scoreBarFill" class="score-fill"></div></div>
+        <ul id="scoreReasons" class="reasons"></ul>
+      </div>
+
+      <div id="boleta"></div>
+
+      <div class="card">
+        <h3>Confluência multi-timeframe</h3>
+        <div id="multiBody"><div class="muted">Carregando…</div></div>
+      </div>
+
+      <div class="card">
+        <h3>Estruturas &amp; liquidez próximas</h3>
+        <div id="structList"><div class="muted">Carregando…</div></div>
+      </div>
+
+      <div class="card">
+        <h3>🧮 Calculadora de risco</h3>
+        <div class="risk-inputs">
+          <label>Banca (USDT)<input id="balance" type="number" value="1000" min="10" step="50" /></label>
+          <label>Risco por trade (%)<input id="riskPct" type="number" value="1" min="0.1" max="10" step="0.1" /></label>
+        </div>
+        <div id="riskNote" class="risk-note"></div>
+        <div class="risk-grid">
+          <div class="metric"><div class="label">Risco (USDT)</div><div id="rkRisk" class="value mono">—</div></div>
+          <div class="metric"><div class="label" id="rkSizeLabel">Tamanho</div><div id="rkSize" class="value mono">—</div></div>
+          <div class="metric"><div class="label">Notional (USDT)</div><div id="rkNotional" class="value mono">—</div></div>
+          <div class="metric"><div class="label">Alavancagem</div><div id="rkLev" class="value mono">—</div></div>
+          <div class="metric"><div class="label">Margem (USDT)</div><div id="rkMargin" class="value mono">—</div></div>
+          <div class="metric"><div class="label">Liquidação ≈</div><div id="rkLiq" class="value mono">—</div></div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="jr-head">
+          <h3>📒 Diário de sinais</h3>
+          <button id="jrClear" class="btn-mini">Limpar</button>
+        </div>
+        <div id="jrStats" class="jr-stats"></div>
+        <div id="jrList"><div class="muted">Nenhum sinal registrado ainda. Setups válidos entram aqui automaticamente.</div></div>
+      </div>
+    </aside>
+  </main>
 
   <footer class="footer">
-    ⚠️ Conteúdo educacional. Trading de cripto envolve risco de perda. Este app não é recomendação financeira.
+    ⚠️ Ferramenta educacional de análise técnica (SMC 100% em código, sem IA). Trading envolve risco de perda — nenhum modelo garante lucro.
+    Este app não executa ordens nem constitui recomendação financeira. Use o diário para validar o método com dados reais antes de operar.
   </footer>
+
+  <div id="toasts" class="toasts"></div>
 
   <script src="engine.js"></script>
   <script src="app.js"></script>

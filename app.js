@@ -1,184 +1,712 @@
 /*
- * app.js — BTC Institutional Vision (Web, sem IA)
- * Interface (tema escuro Binance) + gráfico Plotly + boleta + calculadora de risco.
+ * app.js — BTC Institutional Vision · Terminal SMC
+ * Gráfico TradingView (Lightweight Charts) + veredito com score de confluência,
+ * boleta copiável, confluência multi-timeframe, calculadora de risco completa,
+ * diário de sinais com estatísticas e alertas automáticos.
  */
-const TF = ['1m', '5m', '15m', '30m', '1h', '4h'];
-const YELLOW = '#F0B90B', GREEN = '#0ecb81', RED = '#f6465d', PURPLE = '#9b84f2';
+const TFS = ['1m', '5m', '15m', '30m', '1h', '4h', '1d'];
+const TF_MIN = { '1m': 1, '5m': 5, '15m': 15, '30m': 30, '1h': 60, '4h': 240, '1d': 1440 };
+const YELLOW = '#F0B90B', GREEN = '#0ecb81', RED = '#f6465d', PURPLE = '#b18cff';
+const PREF_KEY = 'biv_prefs_v1', JR_KEY = 'biv_journal_v1';
 
-const state = { tf: '15m', limit: 300, swing: 5, candles: [], result: null };
+const state = {
+  symbol: 'BTCUSDT', tf: '15m', swing: 5, limit: 300,
+  overlays: { ob: true, fvg: true, liq: true, bos: true, ema: true, vwap: true },
+  alertsOn: false, autoSec: 30, loading: false,
+  candles: [], result: null, multi: [], ticker: null, lastScore: null,
+  chart: null, series: {}, priceLines: [], lwReady: false, fitNext: true,
+  prevPrice: null, audioCtx: null,
+};
 const $ = id => document.getElementById(id);
 
-function fmt(v, d = 2) {
+/* ---------------- helpers ---------------- */
+function fmtP(v) {
   if (v == null || isNaN(v)) return '—';
-  return Number(v).toLocaleString('en-US', { minimumFractionDigits: d, maximumFractionDigits: d });
+  const a = Math.abs(v);
+  if (a >= 100) return v.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  if (a >= 1) return v.toFixed(3);
+  return v.toFixed(5);
 }
-
-async function load() {
-  setStatus('Buscando cotação na Binance…', false);
-  $('analyzeBtn').disabled = true;
-  try {
-    const candles = await fetchKlines(state.tf, state.limit);
-    state.candles = candles;
-    const res = analyze(candles, state.tf, state.swing);
-    state.result = res;
-    render(res);
-    setStatus('', false);
-  } catch (e) {
-    setStatus('Não foi possível obter dados da Binance: ' + e.message, true);
-  } finally {
-    $('analyzeBtn').disabled = false;
-  }
+function fmtUsd(v, d = 2) {
+  if (v == null || isNaN(v)) return '—';
+  return '$' + Number(v).toLocaleString('en-US', { minimumFractionDigits: d, maximumFractionDigits: d });
 }
-
+function baseAsset(sym) { return (sym || '').replace('USDT', ''); }
 function setStatus(msg, isError) {
   const el = $('status');
-  el.textContent = msg;
+  el.textContent = msg || '';
   el.className = 'status' + (isError ? ' error' : '');
 }
-
-function render(res) {
-  const m = res.meta;
-  $('price').textContent = '$' + fmt(m.last_close);
-  const tEl = $('trend');
-  tEl.className = 'badge ' + (res.trend === 'ALTA' ? 'badge-long' : res.trend === 'BAIXA' ? 'badge-short' : 'badge-range');
-  tEl.textContent = res.trend === 'ALTA' ? 'ALTA ↑' : res.trend === 'BAIXA' ? 'BAIXA ↓' : 'RANGE →';
-  $('rsi').textContent = fmt(m.rsi, 1);
-  $('ema').textContent = '$' + fmt(m.ema50);
-  $('atr').textContent = '$' + fmt(m.atr);
-  $('meta').textContent = `Timeframe ${m.tf} · ${m.limit} velas · ${m.updated}`;
-  drawChart(res);
-  drawBoleta(res);
-  drawRisk(res);
+function setConn(ok) {
+  $('connDot').className = 'dot ' + (ok ? 'ok' : 'err');
+  $('connTxt').textContent = ok ? 'Binance · ao vivo' : 'Reconectando…';
+}
+function toast(title, msg, kind = 'info') {
+  const box = $('toasts');
+  const el = document.createElement('div');
+  el.className = 'toast ' + kind;
+  el.innerHTML = `<b>${title}</b><span>${msg}</span>`;
+  box.appendChild(el);
+  setTimeout(() => { el.classList.add('hide'); setTimeout(() => el.remove(), 350); }, 6500);
+}
+function beep() {
+  if (!state.alertsOn) return;
+  try {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return;
+    state.audioCtx = state.audioCtx || new AC();
+    const ctx = state.audioCtx;
+    if (ctx.state === 'suspended') ctx.resume();
+    const t = ctx.currentTime;
+    [[660, 0], [880, 0.16]].forEach(([freq, d]) => {
+      const o = ctx.createOscillator(), g = ctx.createGain();
+      o.type = 'sine'; o.frequency.value = freq;
+      g.gain.setValueAtTime(0.12, t + d);
+      g.gain.exponentialRampToValueAtTime(0.001, t + d + 0.14);
+      o.connect(g).connect(ctx.destination);
+      o.start(t + d); o.stop(t + d + 0.15);
+    });
+  } catch (e) { /* sem áudio */ }
+}
+function ago(ts) {
+  const s = Math.floor((Date.now() - ts) / 1000);
+  if (s < 60) return 'agora';
+  const m = Math.floor(s / 60); if (m < 60) return m + 'min';
+  const h = Math.floor(m / 60); if (h < 48) return h + 'h';
+  return Math.floor(h / 24) + 'd';
 }
 
-function drawChart(res) {
-  if (typeof Plotly === 'undefined') {
-    $('chart').innerHTML = '<div class="label">Não foi possível carregar o gráfico (CDN do Plotly indisponível). Verifique sua conexão e recarregue a página.</div>';
-    return;
-  }
-  const c = res.candles;
-  const x = c.map(k => k.time);
-  const candleTrace = {
-    type: 'candlestick', x,
-    open: c.map(k => k.open), high: c.map(k => k.high),
-    low: c.map(k => k.low), close: c.map(k => k.close),
-    name: 'BTCUSDT', increasing: { line: { color: GREEN } },
-    decreasing: { line: { color: RED } }, showlegend: false,
+/* ---------------- preferências ---------------- */
+function savePrefs() {
+  try {
+    localStorage.setItem(PREF_KEY, JSON.stringify({
+      symbol: state.symbol, tf: state.tf, swing: state.swing,
+      overlays: state.overlays, autoSec: state.autoSec,
+      balance: $('balance') ? $('balance').value : 1000,
+      riskPct: $('riskPct') ? $('riskPct').value : 1,
+    }));
+  } catch (e) {}
+}
+function loadPrefs() {
+  let p = {};
+  try { p = JSON.parse(localStorage.getItem(PREF_KEY) || '{}'); } catch (e) {}
+  if (p.overlays) Object.assign(state.overlays, p.overlays);
+  if (p.symbol) state.symbol = p.symbol;
+  if (p.tf && TFS.includes(p.tf)) state.tf = p.tf;
+  if (p.swing) state.swing = +p.swing;
+  if (p.autoSec != null) state.autoSec = +p.autoSec;
+  state._prefs = p;
+}
+
+/* ---------------- gráfico (Lightweight Charts v4) ---------------- */
+function loadLW(cb) {
+  if (window.LightweightCharts) return cb();
+  const urls = [
+    'https://unpkg.com/lightweight-charts@4.2.3/dist/lightweight-charts.standalone.production.js',
+    'https://cdnjs.cloudflare.com/ajax/libs/lightweight-charts/4.2.3/lightweight-charts.standalone.production.js',
+  ];
+  let i = 0;
+  const next = () => {
+    if (i >= urls.length) return cb(new Error('CDN indisponível'));
+    const s = document.createElement('script');
+    s.src = urls[i++];
+    s.onload = () => window.LightweightCharts ? cb() : next();
+    s.onerror = next;
+    document.head.appendChild(s);
   };
-  const emaTrace = { type: 'scatter', mode: 'lines', x, y: res.ema, name: 'EMA50',
-    line: { color: YELLOW, width: 1.3 }, showlegend: true };
-  const rsiTrace = { type: 'scatter', mode: 'lines', x, y: res.rsi, name: 'RSI', yaxis: 'y2',
-    line: { color: PURPLE, width: 1.2 }, showlegend: false };
-
-  const shapes = [], annotations = [];
-  const xmin = x[0], xmax = x[x.length - 1];
-
-  let obCount = 0;
-  for (let i = 0; i < c.length && obCount < 6; i++) {
-    if (c[i].ob && !c[i].obMit) {
-      const color = c[i].ob === 1 ? GREEN : RED;
-      shapes.push({ type: 'rect', xref: 'x', yref: 'y', x0: x[i], x1: xmax,
-        y0: c[i].obBottom, y1: c[i].obTop, line: { color, width: 1 }, fillcolor: color, opacity: 0.16 });
-      obCount++;
-    }
-  }
-  let fvgCount = 0;
-  for (let i = 0; i < c.length && fvgCount < 8; i++) {
-    if (c[i].fvg && !c[i].fvgMit) {
-      const color = c[i].fvg === 1 ? GREEN : RED;
-      shapes.push({ type: 'rect', xref: 'x', yref: 'y', x0: x[i], x1: xmax,
-        y0: c[i].fvgBottom, y1: c[i].fvgTop, line: { color, width: 0.8, dash: 'dot' },
-        fillcolor: color, opacity: 0.10 });
-      fvgCount++;
-    }
-  }
-  c.forEach(k => {
-    if (k.liq) {
-      const color = k.liq === 1 ? GREEN : RED;
-      shapes.push({ type: 'line', xref: 'x', yref: 'y', x0: xmin, x1: xmax,
-        y0: k.liqLevel, y1: k.liqLevel, line: { color, width: 0.8, dash: 'dash' }, opacity: 0.4 });
-    }
+  next();
+}
+function showChartMsg(msg) {
+  const el = $('chartMsg');
+  el.hidden = false; el.textContent = msg;
+}
+function initChart() {
+  const LW = window.LightweightCharts;
+  const el = $('chart');
+  const magnet = (LW.CrosshairMode && typeof LW.CrosshairMode.Magnet === 'number') ? LW.CrosshairMode.Magnet : 0;
+  const chart = LW.createChart(el, {
+    width: el.clientWidth || 900, height: el.clientHeight || 620,
+    layout: {
+      background: { type: 'solid', color: '#0d1117' }, textColor: '#c9d1d9',
+      fontFamily: "Inter, system-ui, -apple-system, 'Segoe UI', sans-serif", fontSize: 12,
+    },
+    grid: { vertLines: { color: 'rgba(148,163,184,0.06)' }, horzLines: { color: 'rgba(148,163,184,0.06)' } },
+    crosshair: {
+      mode: magnet,
+      vertLine: { width: 1, color: 'rgba(201,209,217,0.35)', style: 2, labelBackgroundColor: '#39424e' },
+      horzLine: { width: 1, color: 'rgba(201,209,217,0.35)', style: 2, labelBackgroundColor: '#39424e' },
+    },
+    rightPriceScale: { borderVisible: false },
+    timeScale: { borderVisible: false, timeVisible: true, secondsVisible: false, rightOffset: 5, barSpacing: 9 },
   });
+  const S = {};
+  S.candle = chart.addCandlestickSeries({
+    upColor: GREEN, downColor: RED, wickUpColor: GREEN, wickDownColor: RED, borderVisible: false,
+  });
+  S.vol = chart.addHistogramSeries({ priceScaleId: 'vol', priceFormat: { type: 'volume' } });
+  S.ema = chart.addLineSeries({ color: YELLOW, lineWidth: 1, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false });
+  S.vwap = chart.addLineSeries({ color: PURPLE, lineWidth: 1, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false });
+  S.rsi = chart.addLineSeries({ priceScaleId: 'rsi', color: PURPLE, lineWidth: 1 });
+  S.macdHist = chart.addHistogramSeries({ priceScaleId: 'macd' });
+  S.macdLine = chart.addLineSeries({ priceScaleId: 'macd', color: '#4db3ff', lineWidth: 1, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false });
+  S.macdSig = chart.addLineSeries({ priceScaleId: 'macd', color: YELLOW, lineWidth: 1, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false });
+
+  S.candle.priceScale().applyOptions({ scaleMargins: { top: 0.04, bottom: 0.34 } });
+  chart.priceScale('vol').applyOptions({ scaleMargins: { top: 0.58, bottom: 0.34 } });
+  chart.priceScale('rsi').applyOptions({
+    scaleMargins: { top: 0.66, bottom: 0.11 },
+    autoscaleInfoProvider: () => ({ priceRange: { minValue: 0, maxValue: 100 } }),
+  });
+  chart.priceScale('macd').applyOptions({ scaleMargins: { top: 0.90, bottom: 0 } });
+
+  const LS = LW.LineStyle;
+  S.rsi.createPriceLine({ price: 70, color: 'rgba(246,70,93,0.7)', lineWidth: 1, lineStyle: LS.Dotted, axisLabelVisible: true, title: '' });
+  S.rsi.createPriceLine({ price: 30, color: 'rgba(14,203,129,0.7)', lineWidth: 1, lineStyle: LS.Dotted, axisLabelVisible: true, title: '' });
+
+  if ('ResizeObserver' in window) {
+    new ResizeObserver(es => {
+      const r = es[0].contentRect;
+      if (r.width > 40 && r.height > 40) { try { chart.resize(Math.floor(r.width), Math.floor(r.height)); } catch (e) {} }
+    }).observe(el);
+  }
+  state.chart = chart; state.series = S; state.lwReady = true;
+}
+function updateChart(res) {
+  if (!state.lwReady || !state.chart || !res) return;
+  const S = state.series, c = res.candles;
+  const t = k => Math.round(k.time / 1000);
+  const toLine = arr => arr.map((v, i) => v == null ? null : { time: t(c[i]), value: v }).filter(Boolean);
+
+  S.candle.setData(c.map(k => ({ time: t(k), open: k.open, high: k.high, low: k.low, close: k.close })));
+  S.vol.setData(c.map(k => ({
+    time: t(k), value: k.volume,
+    color: k.close >= k.open ? 'rgba(14,203,129,0.45)' : 'rgba(246,70,93,0.45)',
+  })));
+  S.ema.setData(state.overlays.ema ? toLine(res.ema) : []);
+  S.vwap.setData(state.overlays.vwap ? toLine(res.vwap) : []);
+  S.rsi.setData(toLine(res.rsi));
+  if (res.macd) {
+    S.macdHist.setData(toLine(res.macd.hist).map(d => ({ ...d, color: d.value >= 0 ? 'rgba(14,203,129,0.55)' : 'rgba(246,70,93,0.55)' })));
+    S.macdLine.setData(toLine(res.macd.line));
+    S.macdSig.setData(toLine(res.macd.signal));
+  }
+
+  state.priceLines.forEach(l => { try { S.candle.removePriceLine(l); } catch (e) {} });
+  state.priceLines = [];
+  const LS = window.LightweightCharts.LineStyle;
+  const addLine = (price, color, title, style, axis) => {
+    if (price == null) return;
+    const l = S.candle.createPriceLine({ price, color, lineWidth: 1, lineStyle: style, axisLabelVisible: axis !== false, title });
+    state.priceLines.push(l);
+  };
   if (res.plan.valid) {
-    const lines = [['Entrada', res.plan.entry, YELLOW], ['SL', res.plan.sl, RED],
-      ['TP1', res.plan.tp1, PURPLE], ['TP2', res.plan.tp2, GREEN]];
-    lines.forEach(([name, lvl, color]) => {
-      shapes.push({ type: 'line', xref: 'x', yref: 'y', x0: xmin, x1: xmax,
-        y0: lvl, y1: lvl, line: { color, width: 1.2 } });
-      annotations.push({ x: xmax, y: lvl, xref: 'x', yref: 'y', text: name,
-        showarrow: false, xanchor: 'left', font: { color, size: 11 }, bgcolor: '#0b0e11' });
+    addLine(res.plan.entry, YELLOW, 'Entrada', LS.Solid);
+    addLine(res.plan.sl, RED, 'SL', LS.Solid);
+    addLine(res.plan.tp1, PURPLE, 'TP1', LS.Solid);
+    addLine(res.plan.tp2, GREEN, 'TP2', LS.Solid);
+  }
+  if (state.overlays.liq) {
+    c.filter(k => k.liq).slice(-3).forEach(k =>
+      addLine(k.liqLevel, k.liq === 1 ? 'rgba(14,203,129,0.65)' : 'rgba(246,70,93,0.65)', 'Liq', LS.Dotted, false));
+  }
+
+  const markers = [];
+  if (state.overlays.bos) {
+    c.forEach(k => {
+      if (k.choch) markers.push({ time: t(k), position: k.choch === 1 ? 'belowBar' : 'aboveBar', color: YELLOW, shape: k.choch === 1 ? 'arrowUp' : 'arrowDown', text: 'CHoCH' });
+      else if (k.bos) markers.push({ time: t(k), position: k.bos === 1 ? 'belowBar' : 'aboveBar', color: k.bos === 1 ? GREEN : RED, shape: k.bos === 1 ? 'arrowUp' : 'arrowDown', text: 'BOS' });
     });
   }
-  [{ y: 70, color: RED }, { y: 30, color: GREEN }].forEach(r => {
-    shapes.push({ type: 'line', xref: 'x', yref: 'y2', x0: xmin, x1: xmax,
-      y0: r.y, y1: r.y, line: { color: r.color, width: 0.6, dash: 'dot' } });
-  });
+  if (state.overlays.ob) {
+    c.filter(k => k.ob && !k.obMit).slice(-5).forEach(k =>
+      markers.push({ time: t(k), position: k.ob === 1 ? 'belowBar' : 'aboveBar', color: k.ob === 1 ? 'rgba(14,203,129,0.9)' : 'rgba(246,70,93,0.9)', shape: 'circle', text: 'OB' }));
+  }
+  if (state.overlays.fvg) {
+    c.filter(k => k.fvg && !k.fvgMit).slice(-5).forEach(k =>
+      markers.push({ time: t(k), position: k.fvg === 1 ? 'belowBar' : 'aboveBar', color: k.fvg === 1 ? 'rgba(14,203,129,0.8)' : 'rgba(246,70,93,0.8)', shape: 'circle', text: 'FVG' }));
+  }
+  markers.sort((a, b) => a.time - b.time);
+  S.candle.setMarkers(markers);
 
-  const layout = {
-    paper_bgcolor: '#0b0e11', plot_bgcolor: '#0b0e11', font: { color: '#eaecef', size: 11 },
-    margin: { l: 10, r: 10, t: 10, b: 10 },
-    xaxis: { gridcolor: '#1c2127', rangeslider: { visible: false }, type: 'date' },
-    yaxis: { domain: [0.30, 1], gridcolor: '#1c2127', title: 'Preço' },
-    yaxis2: { domain: [0, 0.22], gridcolor: '#1c2127', title: 'RSI', range: [0, 100] },
-    showlegend: true, legend: { orientation: 'h', y: 1.02, x: 0 },
-    shapes, annotations, height: 560,
-  };
-  Plotly.newPlot('chart', [candleTrace, emaTrace, rsiTrace], layout, { responsive: true, displayModeBar: false });
+  if (state.fitNext) { try { state.chart.timeScale().fitContent(); } catch (e) {} state.fitNext = false; }
 }
 
-function drawBoleta(res) {
+/* ---------------- renders ---------------- */
+function renderTicker(tk) {
+  if (!tk) return;
+  const p = tk.lastPrice;
+  const priceEl = $('price');
+  priceEl.textContent = '$' + fmtP(p);
+  if (state.prevPrice != null && p !== state.prevPrice) {
+    priceEl.classList.remove('up', 'down');
+    void priceEl.offsetWidth;
+    priceEl.classList.add(p > state.prevPrice ? 'up' : 'down');
+  }
+  state.prevPrice = p;
+  const chg = $('chg24');
+  chg.textContent = (tk.changePct >= 0 ? '▲ ' : '▼ ') + (tk.changePct > 0 ? '+' : '') + tk.changePct.toFixed(2) + '%';
+  chg.className = 'chg ' + (tk.changePct >= 0 ? 'pos' : 'neg');
+  $('hi24').textContent = '24h H $' + fmtP(tk.high);
+  $('lo24').textContent = '24h L $' + fmtP(tk.low);
+}
+function trendBadge(trend) {
+  if (trend === 'ALTA') return '<span class="badge badge-long">ALTA ↑</span>';
+  if (trend === 'BAIXA') return '<span class="badge badge-short">BAIXA ↓</span>';
+  return '<span class="badge badge-range">RANGE →</span>';
+}
+function renderTiles(res) {
+  const m = res.meta, last = res.candles[res.candles.length - 1];
+  $('tTrend').outerHTML = trendBadge(res.trend).replace('class="badge', 'id="tTrend" class="badge');
+  const rsiEl = $('tRsi');
+  rsiEl.textContent = m.rsi != null ? m.rsi.toFixed(0) : '—';
+  const bar = $('rsiBar');
+  if (m.rsi != null) {
+    bar.style.width = Math.max(0, Math.min(100, m.rsi)) + '%';
+    bar.style.background = m.rsi >= 70 ? RED : m.rsi <= 30 ? GREEN : PURPLE;
+  }
+  $('tEma').textContent = '$' + fmtP(m.ema50);
+  const emaDist = m.ema50 ? (last.close / m.ema50 - 1) * 100 : 0;
+  const emaEl = $('tEmaDist');
+  emaEl.textContent = (emaDist >= 0 ? '+' : '') + emaDist.toFixed(2) + '% vs preço';
+  emaEl.className = 'tile-sub mono ' + (emaDist >= 0 ? 'pos' : 'neg');
+  $('tAtr').textContent = '$' + fmtP(m.atr);
+  $('tAtrPct').textContent = m.atr && last.close ? (m.atr / last.close * 100).toFixed(2) + '% do preço' : '—';
+  const mh = m.macdHist;
+  $('tMacd').textContent = mh == null ? '—' : fmtP(mh);
+  const ms = $('tMacdSub');
+  ms.textContent = mh == null ? '—' : mh > 0 ? 'histograma positivo' : 'histograma negativo';
+  ms.className = 'tile-sub ' + (mh == null ? '' : mh > 0 ? 'pos' : 'neg');
+  $('tVwap').textContent = '$' + fmtP(m.vwap);
+  const vwDist = m.vwap ? (last.close / m.vwap - 1) * 100 : 0;
+  const vwEl = $('tVwapDist');
+  vwEl.textContent = (vwDist >= 0 ? '▲ acima · +' : '▼ abaixo · ') + vwDist.toFixed(2) + '%';
+  vwEl.className = 'tile-sub mono ' + (vwDist >= 0 ? 'pos' : 'neg');
+
+  const chg = (last.close - last.open) / last.open * 100;
+  $('ohlcLegend').innerHTML =
+    `O ${fmtP(last.open)}&nbsp; H ${fmtP(last.high)}&nbsp; L ${fmtP(last.low)}&nbsp; C ` +
+    `<b class="${last.close >= last.open ? 'up-t' : 'down-t'}">${fmtP(last.close)}</b>&nbsp; ` +
+    `<span class="${chg >= 0 ? 'up-t' : 'down-t'}">${chg >= 0 ? '+' : ''}${chg.toFixed(2)}%</span>`;
+  $('chartTitle').textContent = `${baseAsset(state.symbol)}/USDT · ${state.tf} · Binance`;
+}
+function renderVerdict(res, score) {
+  const card = $('verdictCard');
   const p = res.plan;
-  const el = $('boleta');
+  card.classList.remove('is-long', 'is-short');
   if (p.valid) {
-    const cls = p.direction === 'LONG' ? 'badge-long' : 'badge-short';
-    const notes = (p.notes || []).map(n => `<div class="warn">⚠️ ${n}</div>`).join('');
-    el.innerHTML =
-      `<div class="card">
-        <div class="boleta-head">
-          <span class="badge ${cls}">${p.direction}</span>
-          <span class="label">Ordem ${p.order_type} · ${p.poi_kind} · Alavancagem ${p.leverage}</span>
-        </div>
-        <div class="boleta-grid">
-          <div><div class="label">Entrada (Limite)</div><div class="value mono">$${fmt(p.entry)}</div></div>
-          <div><div class="label">Stop Loss</div><div class="value mono" style="color:${RED}">$${fmt(p.sl)}</div></div>
-          <div><div class="label">Take Profit 1</div><div class="value mono" style="color:${PURPLE}">$${fmt(p.tp1)}</div></div>
-          <div><div class="label">Take Profit 2</div><div class="value mono" style="color:${GREEN}">$${fmt(p.tp2)}</div></div>
-        </div>
-        <div class="rr"><div class="label">Risk/Reward (TP2)</div>
-          <div class="value mono" style="color:${YELLOW}">1:${fmt(p.rr, 2)}</div></div>
-      </div>${notes}`;
+    card.classList.add(p.direction === 'LONG' ? 'is-long' : 'is-short');
+    $('verdictState').textContent = p.direction;
+    $('verdictSub').textContent = `${p.poi_kind} · ${state.symbol} ${state.tf} · alavancagem ${p.leverage}`;
   } else {
+    $('verdictState').textContent = 'AGUARDAR';
+    $('verdictSub').textContent = p.boleta.replace('AGUARDAR — ', '');
+  }
+  $('scoreNum').textContent = score.valid ? score.score : '–';
+  $('scoreGrade').textContent = score.grade;
+  const fill = $('scoreBarFill');
+  fill.style.width = (score.valid ? score.score : 0) + '%';
+  fill.className = 'score-fill ' + (!score.valid ? '' : score.score >= 70 ? 't-high' : score.score >= 45 ? 't-mid' : 't-low');
+  $('scoreReasons').innerHTML = score.items.map(it =>
+    `<li class="${it.ok ? 'ok' : 'no'}"><span class="ic">${it.ok ? '✓' : '✗'}</span><span>${it.label}</span>` +
+    (it.pts != null ? `<span class="pts">${it.pts}/${it.max}</span>` : '') + `</li>`).join('');
+}
+function renderBoleta(res, score) {
+  const p = res.plan, el = $('boleta');
+  if (!p.valid) {
     el.innerHTML = `<div class="wait-box">⏳ ${p.boleta}</div>`;
+    return;
   }
+  const price = res.meta.last_close;
+  const dist = lvl => ((lvl - price) / price * 100);
+  const notes = (p.notes || []).map(n => `<div class="warn-note">⚠️ ${n}</div>`).join('');
+  const lvl = (label, val, color, sub) =>
+    `<div class="plan-lvl"><div class="label" style="color:${color}">${label}</div>` +
+    `<div class="value mono">$${fmtP(val)}</div><div class="sub mono">${sub}</div></div>`;
+  el.innerHTML =
+    `<div class="card plan-card ${p.direction === 'LONG' ? 'long' : 'short'}">
+      <div class="plan-head">
+        <span class="badge ${p.direction === 'LONG' ? 'badge-long' : 'badge-short'}">${p.direction}</span>
+        <span class="plan-meta">${state.symbol} · ${state.tf} · ${p.order_type} no ${p.poi_kind}</span>
+        <button id="copyBtn" class="btn-mini" title="Copiar boleta como texto">⎘ Copiar</button>
+      </div>
+      <div class="plan-grid">
+        ${lvl('Entrada', p.entry, YELLOW, (dist(p.entry) >= 0 ? '+' : '') + dist(p.entry).toFixed(2) + '%')}
+        ${lvl('Stop Loss', p.sl, RED, (dist(p.sl) >= 0 ? '+' : '') + dist(p.sl).toFixed(2) + '%')}
+        ${lvl('Take Profit 1', p.tp1, PURPLE, (dist(p.tp1) >= 0 ? '+' : '') + dist(p.tp1).toFixed(2) + '%')}
+        ${lvl('Take Profit 2', p.tp2, GREEN, (dist(p.tp2) >= 0 ? '+' : '') + dist(p.tp2).toFixed(2) + '%')}
+      </div>
+      <div class="plan-foot">
+        <span>Risk/Reward <b class="rr mono">1:${p.rr.toFixed(2)}</b></span>
+        <span>Alavancagem sugerida <b>${p.leverage}</b></span>
+        <span>Score <b class="mono">${score.valid ? score.score + ' · ' + score.grade : '–'}</b></span>
+      </div>
+    </div>${notes}`;
+}
+function renderMulti(res, multi) {
+  const rows = [{ tf: state.tf, trend: res.trend, current: true }].concat(multi || []);
+  $('multiBody').innerHTML = rows.map(r =>
+    `<div class="row-item tf-row"><span class="tf-name">${r.tf}${r.current ? '<span class="cur-tag">ATUAL</span>' : ''}</span>` +
+    `<span class="grow"></span>${trendBadge(r.trend)}</div>`).join('');
+}
+function renderStruct(res) {
+  const c = res.candles, last = c[c.length - 1], price = last.close;
+  const items = [];
+  const tfmt = t => new Date(t).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
+  const dist = lvl => ((lvl - price) / price * 100);
+  for (let i = c.length - 1; i >= 0; i--) {
+    if (c[i].choch || c[i].bos) {
+      const up = (c[i].choch || c[i].bos) === 1;
+      items.push({
+        cls: c[i].choch ? 'choch' : (up ? 'bull' : 'bear'),
+        label: `${c[i].choch ? 'CHoCH' : 'BOS'} ${up ? 'de alta' : 'de baixa'}`,
+        price: c[i].close, sub: tfmt(c[i].time),
+      });
+      break;
+    }
+  }
+  c.filter(k => k.ob && !k.obMit)
+    .map(k => ({ dir: k.ob, top: k.obTop, bottom: k.obBottom, time: k.time }))
+    .sort((a, b) => Math.abs((a.top + a.bottom) / 2 - price) - Math.abs((b.top + b.bottom) / 2 - price))
+    .slice(0, 2)
+    .forEach(o => items.push({
+      cls: o.dir === 1 ? 'bull' : 'bear',
+      label: `Order Block ${o.dir === 1 ? 'comprador' : 'vendedor'}`,
+      price: (o.top + o.bottom) / 2,
+      sub: `$${fmtP(o.bottom)} – $${fmtP(o.top)} · ${tfmt(o.time)}`,
+    }));
+  c.filter(k => k.fvg && !k.fvgMit)
+    .map(k => ({ dir: k.fvg, top: k.fvgTop, bottom: k.fvgBottom, time: k.time }))
+    .sort((a, b) => Math.abs((a.top + a.bottom) / 2 - price) - Math.abs((b.top + b.bottom) / 2 - price))
+    .slice(0, 2)
+    .forEach(o => items.push({
+      cls: o.dir === 1 ? 'bull' : 'bear',
+      label: `FVG ${o.dir === 1 ? 'de alta' : 'de baixa'}`,
+      price: (o.top + o.bottom) / 2,
+      sub: `$${fmtP(o.bottom)} – $${fmtP(o.top)} · ${tfmt(o.time)}`,
+    }));
+  c.filter(k => k.liq).slice(-2).reverse().forEach(k => items.push({
+    cls: k.liq === 1 ? 'bull' : 'bear',
+    label: `Liquidez ${k.liq === 1 ? 'compradora' : 'vendedora'}`,
+    price: k.liqLevel, sub: tfmt(k.time),
+  }));
+  $('structList').innerHTML = items.length ? items.map(it =>
+    `<div class="row-item"><span class="sdot ${it.cls}"></span>` +
+    `<span class="grow"><span class="main">${it.label}</span><div class="sub">${it.sub}</div></span>` +
+    `<span class="right"><div class="mono" style="font-weight:700">$${fmtP(it.price)}</div>` +
+    `<div class="dist mono">${dist(it.price) >= 0 ? '+' : ''}${dist(it.price).toFixed(2)}%</div></span></div>`).join('')
+    : '<div class="muted">Sem estruturas recentes.</div>';
+}
+function renderRisk(res) {
+  const bal = parseFloat($('balance').value) || 0;
+  const rp = parseFloat($('riskPct').value) || 0;
+  $('rkSizeLabel').textContent = `Tamanho (${baseAsset(state.symbol)})`;
+  if (!res) return;
+  let entry, sl, dir, sim = false;
+  if (res.plan.valid) { entry = res.plan.entry; sl = res.plan.sl; dir = res.plan.direction; }
+  else {
+    entry = res.meta.last_close;
+    dir = res.trend === 'BAIXA' ? 'SHORT' : 'LONG';
+    const atr = res.meta.atr || entry * 0.005;
+    sl = dir === 'LONG' ? entry - 1.5 * atr : entry + 1.5 * atr;
+    sim = true;
+  }
+  const rc = riskCalculator(bal, rp, entry, sl, dir);
+  $('riskNote').textContent = sim
+    ? 'Simulação (sem setup válido): entrada no preço atual, SL = 1,5× ATR.'
+    : 'Aplicado à boleta atual.';
+  $('rkRisk').textContent = fmtUsd(rc.riskUsdt);
+  $('rkSize').textContent = rc.size ? rc.size.toLocaleString('en-US', { maximumFractionDigits: 6 }) : '—';
+  $('rkNotional').textContent = fmtUsd(rc.notional);
+  $('rkLev').textContent = rc.leverage ? rc.leverage.toFixed(2) + 'x' : '—';
+  $('rkMargin').textContent = fmtUsd(rc.margin);
+  $('rkLiq').textContent = rc.liqPrice ? '$' + fmtP(rc.liqPrice) : '—';
 }
 
-function drawRisk(res) {
-  const bal = +$('balance').value, rp = +$('risk').value;
-  const el = $('riskOut');
-  if (res && res.plan && res.plan.valid) {
-    const rc = riskCalculator(bal, rp, res.plan.entry, res.plan.sl);
-    el.innerHTML =
-      `<div class="metric"><div class="label">Risco (USDT)</div><div class="value mono">$${fmt(rc.riskUsdt, 2)}</div></div>
-       <div class="metric"><div class="label">Tamanho (BTC)</div><div class="value mono">${fmt(rc.sizeBtc, 5)}</div></div>
-       <div class="metric"><div class="label">Notional (USDT)</div><div class="value mono">$${fmt(rc.notional, 2)}</div></div>
-       <div class="metric"><div class="label">Alavancagem</div><div class="value mono">${fmt(rc.leverage, 1)}x</div></div>`;
-  } else {
-    el.innerHTML = `<div class="label">Sem setup válido — a calculadora aparece com a boleta.</div>`;
-  }
+/* ---------------- diário de sinais ---------------- */
+function loadJournal() {
+  try { return JSON.parse(localStorage.getItem(JR_KEY) || '[]'); } catch (e) { return []; }
 }
-
-window.addEventListener('DOMContentLoaded', () => {
-  const tfSel = $('tf');
-  TF.forEach(t => {
-    const o = document.createElement('option');
-    o.value = t; o.textContent = t; if (t === state.tf) o.selected = true;
-    tfSel.appendChild(o);
+function saveJournal(j) {
+  try { localStorage.setItem(JR_KEY, JSON.stringify(j.slice(-200))); } catch (e) {}
+}
+function addSignalIfNew(res, score) {
+  if (!res.plan.valid) return false;
+  const p = res.plan, last = res.candles[res.candles.length - 1];
+  const key = `${state.symbol}|${state.tf}|${p.direction}|${p.entry.toFixed(4)}|${last.time}`;
+  const j = loadJournal();
+  if (j.some(e => e.key === key)) return false;
+  j.push({
+    key, symbol: state.symbol, tf: state.tf, dir: p.direction,
+    entry: p.entry, sl: p.sl, tp1: p.tp1, tp2: p.tp2, rr: p.rr,
+    score: score.valid ? score.score : 0, grade: score.grade, poi: p.poi_kind,
+    createdAt: Date.now(), candleTime: last.time,
+    status: 'ACTIVE', tp1Hit: false, achievedR: null, closedAt: null,
   });
-  tfSel.addEventListener('change', e => { state.tf = e.target.value; load(); });
-  $('swing').addEventListener('input', e => { state.swing = +e.target.value; $('swingVal').textContent = e.target.value; });
-  $('swing').addEventListener('change', () => load());
-  $('analyzeBtn').addEventListener('click', load);
-  $('balance').addEventListener('input', () => drawRisk(state.result));
-  $('risk').addEventListener('input', () => drawRisk(state.result));
+  saveJournal(j);
+  return true;
+}
+function evaluateJournal(res) {
+  const j = loadJournal();
+  let changed = false;
+  const now = Date.now();
+  j.forEach(e => {
+    if (e.symbol !== state.symbol || e.tf !== state.tf) return;
+    if (e.status !== 'ACTIVE') return;
+    const fut = res.candles.filter(k => k.time > e.candleTime);
+    if (!fut.length) return;
+    const risk = Math.abs(e.entry - e.sl);
+    if (!risk) return;
+    const r1 = Math.abs(e.tp1 - e.entry) / risk, r2 = Math.abs(e.tp2 - e.entry) / risk;
+    const close = (status, R) => { e.status = status; e.achievedR = +R.toFixed(2); e.closedAt = now; changed = true; };
+    for (const k of fut) {
+      if (e.dir === 'LONG') {
+        if (k.low <= e.sl) { e.tp1Hit ? close('TP1', r1) : close('SL', -1); break; }
+        if (k.high >= e.tp2) { close('TP2', r2); break; }
+        if (k.high >= e.tp1 && !e.tp1Hit) { e.tp1Hit = true; changed = true; }
+      } else {
+        if (k.high >= e.sl) { e.tp1Hit ? close('TP1', r1) : close('SL', -1); break; }
+        if (k.low <= e.tp2) { close('TP2', r2); break; }
+        if (k.low <= e.tp1 && !e.tp1Hit) { e.tp1Hit = true; changed = true; }
+      }
+    }
+    if (e.status === 'ACTIVE' && fut.length > 240) close('EXPIRED', e.tp1Hit ? r1 : 0);
+  });
+  if (changed) saveJournal(j);
+}
+function renderJournal() {
+  const j = loadJournal();
+  const closed = j.filter(e => e.status !== 'ACTIVE');
+  const wins = closed.filter(e => e.achievedR != null && e.achievedR > 0).length;
+  const wr = closed.length ? Math.round(wins / closed.length * 100) : null;
+  const avgR = closed.length ? closed.reduce((a, e) => a + (e.achievedR || 0), 0) / closed.length : null;
+  const open = j.filter(e => e.status === 'ACTIVE').length;
+  $('jrStats').innerHTML =
+    `<span class="chip">Sinais <b>${j.length}</b></span>` +
+    `<span class="chip">Abertos <b>${open}</b></span>` +
+    `<span class="chip">Win rate <b class="${wr == null ? '' : wr >= 50 ? 'pos' : 'neg'}">${wr == null ? '—' : wr + '%'}</b></span>` +
+    `<span class="chip">R médio <b class="${avgR == null ? '' : avgR > 0 ? 'pos' : 'neg'}">${avgR == null ? '—' : (avgR > 0 ? '+' : '') + avgR.toFixed(2)}</b></span>`;
+  if (!j.length) {
+    $('jrList').innerHTML = '<div class="muted">Nenhum sinal registrado ainda. Setups válidos entram aqui automaticamente.</div>';
+    return;
+  }
+  const pill = e => e.status === 'ACTIVE'
+    ? (e.tp1Hit ? '<span class="st-pill st-TP1">TP1 ✓</span>' : '<span class="st-pill st-ACTIVE">ATIVO</span>')
+    : `<span class="st-pill st-${e.status}">${e.status}</span>`;
+  const rTxt = e => e.achievedR == null ? `<span class="jr-r zero">há ${ago(e.createdAt)}</span>`
+    : `<span class="jr-r ${e.achievedR > 0 ? 'pos' : e.achievedR < 0 ? 'neg' : 'zero'}">${e.achievedR > 0 ? '+' : ''}${e.achievedR.toFixed(2)}R</span>`;
+  $('jrList').innerHTML = j.slice(-8).reverse().map(e =>
+    `<div class="row-item"><span class="badge ${e.dir === 'LONG' ? 'badge-long' : 'badge-short'}" style="font-size:10.5px;padding:3px 8px">${e.dir === 'LONG' ? 'LONG' : 'SHORT'}</span>` +
+    `<span class="grow"><span class="main mono" style="font-size:12px">${baseAsset(e.symbol)} · ${e.tf}</span>` +
+    `<div class="sub mono">E $${fmtP(e.entry)} → $${fmtP(e.tp2)} · score ${e.score} (${e.grade})</div></span>` +
+    `${rTxt(e)}${pill(e)}</div>`).join('');
+}
+
+/* ---------------- alerta de novo sinal ---------------- */
+function notifySignal(res, score) {
+  const p = res.plan;
+  toast('Novo setup detectado',
+    `${state.symbol} ${state.tf} · ${p.direction} · Score ${score.score} (${score.grade}) · ` +
+    `Entrada $${fmtP(p.entry)} · SL $${fmtP(p.sl)} · TP2 $${fmtP(p.tp2)}`,
+    p.direction === 'LONG' ? 'long' : 'short');
+  if (state.alertsOn) {
+    beep();
+    if ('Notification' in window && Notification.permission === 'granted') {
+      try {
+        new Notification('BTC Vision — novo setup', {
+          body: `${state.symbol} ${state.tf} ${p.direction} · Score ${score.score} · Entrada $${fmtP(p.entry)} · SL $${fmtP(p.sl)} · TP2 $${fmtP(p.tp2)}`,
+        });
+      } catch (e) {}
+    }
+  }
+}
+
+/* ---------------- carregamento principal ---------------- */
+async function load() {
+  if (state.loading) return;
+  state.loading = true;
+  document.body.classList.add('busy');
+  setStatus('Atualizando dados da Binance…');
+  try {
+    const [candles, ticker, multi] = await Promise.all([
+      fetchKlines(state.symbol, state.tf, state.limit),
+      fetchTicker24h(state.symbol).catch(() => null),
+      multiTfAnalysis(state.symbol, state.swing),
+    ]);
+    const res = analyze(candles, state.tf, state.swing);
+    const score = scoreSetup(res, multi);
+    state.candles = candles; state.result = res; state.multi = multi;
+    state.ticker = ticker; state.lastScore = score;
+
+    renderTicker(ticker);
+    renderTiles(res);
+    renderVerdict(res, score);
+    renderBoleta(res, score);
+    renderMulti(res, multi);
+    renderStruct(res);
+    renderRisk(res);
+    updateChart(res);
+
+    evaluateJournal(res);
+    const added = addSignalIfNew(res, score);
+    renderJournal();
+    if (added) notifySignal(res, score);
+
+    setStatus(`Timeframe ${state.tf} · ${res.meta.limit} velas · atualizado às ${new Date().toLocaleTimeString('pt-BR')}`);
+    setConn(true);
+  } catch (e) {
+    setStatus('Falha ao obter dados da Binance: ' + e.message, true);
+    setConn(false);
+  } finally {
+    state.loading = false;
+    document.body.classList.remove('busy');
+  }
+}
+
+/* ---------------- auto-refresh / relógio ---------------- */
+let autoTimer = null;
+function restartAuto() {
+  if (autoTimer) clearInterval(autoTimer);
+  autoTimer = null;
+  if (state.autoSec > 0) {
+    autoTimer = setInterval(() => { if (!document.hidden) load(); }, state.autoSec * 1000);
+  }
+}
+function startClock() {
+  const tick = () => {
+    $('clock').textContent = new Date().toLocaleTimeString('pt-BR', { timeZone: 'America/Sao_Paulo', hour12: false });
+    const last = state.candles[state.candles.length - 1];
+    if (!last) return;
+    let ms = last.time + TF_MIN[state.tf] * 60000 - Date.now();
+    if (ms < 0) ms = 0;
+    const s = Math.floor(ms / 1000);
+    const hh = String(Math.floor(s / 3600)).padStart(2, '0');
+    const mm = String(Math.floor((s % 3600) / 60)).padStart(2, '0');
+    const ss = String(s % 60).padStart(2, '0');
+    $('countdown').textContent = TF_MIN[state.tf] >= 1440 ? `${hh}:${mm}:${ss}` : `${mm}:${ss}`;
+  };
+  tick();
+  setInterval(tick, 1000);
+}
+
+/* ---------------- copiar boleta ---------------- */
+function copyPlan() {
+  const res = state.result;
+  if (!res || !res.plan.valid) return;
+  const p = res.plan, sc = state.lastScore;
+  const txt = [
+    `${state.symbol} · ${state.tf} · ${p.direction} (${p.poi_kind})`,
+    `Entrada: $${fmtP(p.entry)}`,
+    `SL: $${fmtP(p.sl)}`,
+    `TP1: $${fmtP(p.tp1)}`,
+    `TP2: $${fmtP(p.tp2)}`,
+    `RR: 1:${p.rr.toFixed(2)}${sc && sc.valid ? ` · Score ${sc.score} (${sc.grade})` : ''}`,
+  ].join('\n');
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(txt)
+      .then(() => toast('Boleta copiada', 'Cole no seu app de trading.', 'ok'))
+      .catch(() => toast('Boleta', txt.replace(/\n/g, ' · '), 'info'));
+  } else {
+    toast('Boleta', txt.replace(/\n/g, ' · '), 'info');
+  }
+}
+
+/* ---------------- init ---------------- */
+window.addEventListener('DOMContentLoaded', () => {
+  loadPrefs();
+  const prefs = state._prefs || {};
+
+  // aplica preferências nos controles
+  $('symbolSel').value = state.symbol;
+  $('swingRange').value = state.swing;
+  $('swingVal').textContent = state.swing;
+  $('autoSel').value = String(state.autoSec);
+  if (prefs.balance != null) $('balance').value = prefs.balance;
+  if (prefs.riskPct != null) $('riskPct').value = prefs.riskPct;
+  const ovMap = { ovOB: 'ob', ovFVG: 'fvg', ovLiq: 'liq', ovBOS: 'bos', ovEMA: 'ema', ovVWAP: 'vwap' };
+  Object.entries(ovMap).forEach(([id, key]) => { $(id).checked = !!state.overlays[key]; });
+  document.querySelectorAll('.tf-btn').forEach(b =>
+    b.classList.toggle('active', b.dataset.tf === state.tf));
+
+  // timeframe
+  document.querySelectorAll('.tf-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      document.querySelectorAll('.tf-btn').forEach(b => b.classList.remove('active'));
+      btn.classList.add('active');
+      state.tf = btn.dataset.tf;
+      state.fitNext = true;
+      savePrefs();
+      load();
+    });
+  });
+  // símbolo
+  $('symbolSel').addEventListener('change', e => {
+    state.symbol = e.target.value;
+    state.fitNext = true;
+    state.prevPrice = null;
+    savePrefs();
+    load();
+  });
+  // overlays
+  Object.entries(ovMap).forEach(([id, key]) => {
+    $(id).addEventListener('change', e => {
+      state.overlays[key] = e.target.checked;
+      savePrefs();
+      if (state.result) updateChart(state.result);
+    });
+  });
+  // swing
+  $('swingRange').addEventListener('input', e => {
+    state.swing = +e.target.value;
+    $('swingVal').textContent = e.target.value;
+  });
+  $('swingRange').addEventListener('change', () => { savePrefs(); load(); });
+  // auto-refresh
+  $('autoSel').addEventListener('change', e => {
+    state.autoSec = +e.target.value;
+    savePrefs();
+    restartAuto();
+  });
+  // alertas
+  $('alertsBtn').addEventListener('click', async () => {
+    state.alertsOn = !state.alertsOn;
+    $('alertsBtn').classList.toggle('on', state.alertsOn);
+    if (state.alertsOn) {
+      if ('Notification' in window && Notification.permission === 'default') {
+        try { await Notification.requestPermission(); } catch (e) {}
+      }
+      beep();
+      toast('Alertas ativados', 'Você será avisado (toast + notificação + som) quando surgir um setup válido com RR ≥ 1:2.', 'ok');
+    } else {
+      toast('Alertas desativados', 'Notificações sonoras desligadas.', 'info');
+    }
+  });
+  $('analyzeBtn').addEventListener('click', () => load());
+  $('balance').addEventListener('input', () => { renderRisk(state.result); savePrefs(); });
+  $('riskPct').addEventListener('input', () => { renderRisk(state.result); savePrefs(); });
+  $('jrClear').addEventListener('click', () => {
+    saveJournal([]);
+    renderJournal();
+    toast('Diário limpo', 'O histórico de sinais foi apagado deste navegador.', 'info');
+  });
+  $('boleta').addEventListener('click', e => { if (e.target.id === 'copyBtn') copyPlan(); });
+
+  renderJournal();
+  startClock();
+  restartAuto();
+
+  loadLW(err => {
+    if (!err && window.LightweightCharts) {
+      try {
+        initChart();
+        $('chartMsg').hidden = true;
+        if (state.result) updateChart(state.result);
+      } catch (e) {
+        showChartMsg('Erro ao inicializar o gráfico: ' + e.message + '. Os painéis ao lado continuam funcionando.');
+      }
+    } else {
+      showChartMsg('Não foi possível carregar o gráfico (CDN indisponível). Verifique sua conexão — os painéis ao lado continuam funcionando normalmente.');
+    }
+  });
+
   load();
 });

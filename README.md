@@ -29,6 +29,25 @@ mostra dados reais assim que você o abre, em qualquer dispositivo.
 - Gráfico candlestick com EMA50, zonas de OB/FVG, linhas de liquidez, RSI embaixo
   e marcação de Entrada/SL/TP1/TP2 quando há plano válido.
 
+## 🖥️ Terminal profissional (v2)
+
+- **Gráfico estilo TradingView** (Lightweight Charts): candles, volume, EMA50,
+  VWAP, painéis de RSI e MACD, marcadores de BOS/CHoCH/OB/FVG e linhas de
+  Entrada/SL/TP1/TP2 — com zoom/pan e crosshair magnético.
+- **Score de confluência 0–100 (A+ a D)** com checklist auditável por setup
+  (estrutura, HTF, distância do POI, RSI, MACD, VWAP, RR, sweep).
+- **Confluência multi-timeframe** automática (1h/4h/1d).
+- **Multi-ativo:** BTC, ETH, SOL, BNB, XRP e DOGE/USDT, com ticker 24h ao vivo.
+- **Alertas:** auto-atualização configurável + notificação (toast, som e
+  navegador) quando surge um setup válido com RR ≥ 1:2.
+- **📒 Diário de sinais:** registra os setups, acompanha TP1/TP2/SL nas velas
+  seguintes e mostra **win rate e R médio reais** da estratégia (localStorage).
+- **Calculadora de risco completa:** tamanho, notional, alavancagem, margem e
+  preço de liquidação estimado. Boleta copiável para a corretora.
+- **Correção importante:** o stop loss estrutural fica do lado correto (além
+  da zona do POI + 0,5×ATR) e a entrada é no meio da zona (50% — consequent
+  encroachment).
+
 ## 🚀 Deploy (GitHub Pages — grátis, 1 clique)
 
 O workflow `.github/workflows/deploy.yml` publica automaticamente a cada push
