@@ -42,27 +42,34 @@ mostra dados reais assim que você o abre, em qualquer dispositivo.
   preço já tocou e reagiu são descartadas — nada de "momento que já passou".
 - **Confluência multi-timeframe** automática (1h/4h/1d).
 - **Foco BTC/USDT:** somente o gráfico BTC/USDT consta e é analisado (ticker 24h ao vivo) — sem seletor de outros ativos.
-- **Alertas:** auto-atualização configurável + notificação (toast, som e
-  navegador) quando surge um setup válido com RR ≥ 1:2.
-- **📒 Diário de sinais:** registra os setups, acompanha TP1/TP2/SL nas velas
-  seguintes e mostra **win rate e R médio reais** da estratégia (localStorage).
+- **Alertas:** vigília contínua + notificação (toast, som e navegador) quando
+  a Colheitadeira arma um ciclo, preenche uma camada ou encerra o ciclo.
+- **📒 Diário de ciclos:** registra cada ciclo do gatilho ao desfecho, com
+  médio preenchido, PnL estimado e a razão **colheitas : disjuntores**
+  (métrica-mestra da estratégia) em localStorage.
 - **Calculadora de risco completa:** tamanho, notional, alavancagem, margem e
   preço de liquidação estimado. Boleta copiável para a corretora.
 - **Correção importante:** o stop loss estrutural fica do lado correto (além
   da zona do POI + 0,5×ATR) e a entrada é no meio da zona (50% — consequent
   encroachment).
 
-- **🛡️ Auditor autônomo (zero clique):** a cada 20s (padrão) o app varre
-  **somente o BTC/USDT × 15m/30m/1h/4h**, ranqueia por score e só "fala" quando um
-  cenário atinge o mínimo de qualidade (score ≥ 60). Estabilidade
-  inteligente (sem "congelar"): as decisões usam **só velas fechadas** —
-  nunca o tick intra-vela —, ordens limite exigem **confirmação em 2
-  fechamentos da mesma zona**, a identidade do setup é a **zona** (OB/FVG),
-  não o preço, e a chamada só termina por desfecho, invalidação estrutural
-  (virada de tendência) ou expiração programada da ordem limite. O gráfico
-  plota **somente a chamada cometida** (zonas de gain/stop + entrada/TP1/TP2),
-  nunca o plano instantâneo do TF em tela. Botão **⛶ Expandir** (ou dois
-  cliques) para tela cheia.
+- **🚜 COLHEITADEIRA (auditor de decisão, zero clique):** reversão à média em
+  extremos de **1h** no BTC perpétuo. Gatilho em candle **fechado**: RSI14 ≤18 +
+  fechamento abaixo da Bollinger(20, 2,6σ) = LONG (compra o pânico); RSI ≥82 +
+  acima da superior = SHORT (vende a euforia). O app arma o **FAÇA ISSO** com a
+  escada retrocarregada (C1 base 10% · C2 −1,5% 17,5% · C3 −3,5% 27,5% · C4 −6%
+  45% da margem do ciclo, isolada 5x, quantidades no step 0,001) + disjuntor
+  STOP-MARKET a ±8,5% da base; o operador posiciona uma vez e confirma, e o app
+  **audita fills pelo toque de preço**, mantém médio/PnL e emite a diretiva
+  ("aguardando C3…" → "FECHAR TUDO no toque da EMA20"). Saídas: toque na
+  **EMA20(1h)** (ganho mín +0,05% s/ médio), **trailing** de overshoot
+  (+1,2% → recuo de 0,8%), disjuntor e **time stop de 72h**. Travas de
+  reentrada: histerese RSI 40/60, cooldown 6h pós-disjuntor, guarda diária
+  −8% e bloqueio de cascata (|24h| > 12%). A métrica-mestra exibida de forma
+  contínua: **colheitas : disjuntores** (a tese vive acima de 4:1). O SMC do
+  gráfico (OB/FVG/BOS, score, multi-TF) continua como camada de *análise
+  auxiliar* do operador — a recomendação de trade é só da Colheitadeira.
+  Botão **⛶ Expandir** (ou dois cliques) para tela cheia.
 
 ## 🚀 Deploy (GitHub Pages — grátis, 1 clique)
 

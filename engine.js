@@ -500,15 +500,36 @@ function riskCalculator(balance, riskPct, entry, sl, dir) {
 // --------------------------------------------------------------------------
 // Orquestração
 // --------------------------------------------------------------------------
+function bollinger(closes, period = 20, mult = 2.6) {
+  // Bandas de Bollinger com desvio-padrão POPULACIONAL (convenção TradingView).
+  const upper = new Array(closes.length).fill(null);
+  const lower = new Array(closes.length).fill(null);
+  const mid = new Array(closes.length).fill(null);
+  for (let i = period - 1; i < closes.length; i++) {
+    let sum = 0;
+    for (let j = i - period + 1; j <= i; j++) sum += closes[j];
+    const mean = sum / period;
+    let va = 0;
+    for (let j = i - period + 1; j <= i; j++) va += (closes[j] - mean) ** 2;
+    const sd = Math.sqrt(va / period);
+    mid[i] = mean; upper[i] = mean + mult * sd; lower[i] = mean - mult * sd;
+  }
+  return { upper, lower, mid };
+}
+
 function analyze(candles, tf = '15m', swing = 5) {
   const close = candles.map(c => c.close);
   const emaArr = ema(close, 50);
+  const ema20Arr = ema(close, 20);
+  const bbArr = bollinger(close, 20, 2.6);
   const rsiArr = rsi(close, 14);
   const atrArr = atr(candles, 14);
   const m = macd(close);
   const vwArr = vwap(candles);
   candles.forEach((c, i) => {
-    c.ema = emaArr[i]; c.rsi = rsiArr[i]; c.atr = atrArr[i];
+    c.ema = emaArr[i]; c.ema20 = ema20Arr[i];
+    c.bbUpper = bbArr.upper[i]; c.bbLower = bbArr.lower[i]; c.bbMid = bbArr.mid[i];
+    c.rsi = rsiArr[i]; c.atr = atrArr[i];
     c.macd = m.line[i]; c.macdSignal = m.signal[i]; c.macdHist = m.hist[i];
     c.vwap = vwArr[i];
     c.shl = c.shl || 0; c.fvg = c.fvg || 0; c.ob = c.ob || 0; c.liq = c.liq || 0;
@@ -525,11 +546,12 @@ function analyze(candles, tf = '15m', swing = 5) {
   const last = candles[candles.length - 1];
   const meta = {
     tf, limit: candles.length,
-    last_close: last.close, rsi: last.rsi, ema50: last.ema, atr: last.atr,
+    last_close: last.close, rsi: last.rsi, ema50: last.ema, ema20: last.ema20, atr: last.atr,
+    bbUpper: last.bbUpper, bbLower: last.bbLower, bbMid: last.bbMid,
     macdHist: last.macdHist, vwap: last.vwap,
     trend, updated: new Date().toLocaleString('pt-BR'),
   };
-  return { candles, trend, poi, plan, meta, ema: emaArr, rsi: rsiArr, macd: m, vwap: vwArr };
+  return { candles, trend, poi, plan, meta, ema: emaArr, ema20: ema20Arr, bb: bbArr, rsi: rsiArr, macd: m, vwap: vwArr };
 }
 
 // --------------------------------------------------------------------------
@@ -573,10 +595,70 @@ function pickNextTrade(byTf, symbol) {
   return { symbol, chosen: candidates[0] || null, candidates, nearestMiss };
 }
 
+// --------------------------------------------------------------------------
+// COLHEITADEIRA — reversão à média em extremos de 1h (BTC/USDT perpétuo)
+// Gatilho (candle 1h FECHADO): RSI14 ≤18 + fechamento abaixo da BB(20,2.6σ)
+// inferior = LONG; RSI14 ≥82 + fechamento acima da superior = SHORT.
+// Escada retrocarregada, realização no toque da EMA20(1h) com trailing de
+// overshoot, disjuntor STOP-MARKET a ±8,5% da base, time stop de 72h.
+// --------------------------------------------------------------------------
+const COLH = {
+  RSI_LONG: 18, RSI_SHORT: 82, BB_PERIOD: 20, BB_MULT: 2.6,
+  LEVERAGE: 5, STEP: 0.001,
+  LAYERS: [
+    { name: 'C1', distPct: 0, weight: 0.10 },
+    { name: 'C2', distPct: 1.5, weight: 0.175 },
+    { name: 'C3', distPct: 3.5, weight: 0.275 },
+    { name: 'C4', distPct: 6.0, weight: 0.45 },
+  ],
+  SL_PCT: 8.5, TRAIL_ON_PCT: 1.2, TRAIL_OFF_PCT: 0.8, MIN_GAIN_PCT: 0.05,
+  TIME_STOP_H: 72, COOLDOWN_H: 6, DAY_GUARD_PCT: -8, CASCADE_PCT: 12,
+  REARM_LONG_RSI: 40, REARM_SHORT_RSI: 60, COST_PCT: 0.07,
+};
+function colheitaSignal(res) {
+  if (!res || !res.meta) return null;
+  const m = res.meta;
+  if (m.rsi == null || m.bbLower == null || m.bbUpper == null) return null;
+  const base = { rsi: m.rsi, close: m.last_close, bbLower: m.bbLower, bbUpper: m.bbUpper, ema20: m.ema20 };
+  if (m.rsi <= COLH.RSI_LONG && m.last_close < m.bbLower) return { dir: 'LONG', ...base };
+  if (m.rsi >= COLH.RSI_SHORT && m.last_close > m.bbUpper) return { dir: 'SHORT', ...base };
+  return null;
+}
+function stepQty(qty, step = COLH.STEP) {
+  return Math.round(Math.floor(qty / step) * step * 1e6) / 1e6;
+}
+function buildLadder(base, dir, marginTotal) {
+  const s = dir === 'LONG' ? 1 : -1;
+  const layers = COLH.LAYERS.map(L => {
+    const price = base * (1 - s * L.distPct / 100);
+    const margin = marginTotal * L.weight;
+    const notional = margin * COLH.LEVERAGE;
+    return {
+      name: L.name, distPct: L.distPct, weight: L.weight, price,
+      margin, notional, qty: stepQty(notional / price),
+      filled: false, cancelled: false, fillPrice: null, filledAt: null,
+    };
+  });
+  const fullQty = layers.reduce((a, l) => a + l.qty, 0);
+  const fullAvg = fullQty > 0 ? layers.reduce((a, l) => a + l.price * l.qty, 0) / fullQty : base;
+  return {
+    layers, fullAvg, fullQty,
+    fullAvgPct: (fullAvg - base) / base * 100,
+    sl: dir === 'LONG' ? base * (1 - COLH.SL_PCT / 100) : base * (1 + COLH.SL_PCT / 100),
+  };
+}
+function ret24h(candles) {
+  if (!candles || candles.length < 25) return null;
+  const last = candles[candles.length - 1].close;
+  const prev = candles[candles.length - 25].close;
+  return prev > 0 ? (last / prev - 1) * 100 : null;
+}
+
 // Exporta para testes em Node (inofensivo no navegador).
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
     fetchKlines, fetchTicker24h, analyze, riskCalculator, detectTrend, buildPlan, findPoi,
     macd, vwap, scoreSetup, multiTfAnalysis, pickNextTrade, ema, rsi, atr,
+    bollinger, COLH, colheitaSignal, buildLadder, stepQty, ret24h,
   };
 }

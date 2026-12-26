@@ -74,12 +74,16 @@
       <label class="pill-toggle"><input type="checkbox" id="ovBOS" checked /><span>BOS/CHoCH</span></label>
       <label class="pill-toggle"><input type="checkbox" id="ovEMA" checked /><span>EMA50</span></label>
       <label class="pill-toggle"><input type="checkbox" id="ovVWAP" checked /><span>VWAP</span></label>
+      <label class="pill-toggle"><input type="checkbox" id="ovBB" checked /><span>Bollinger 2.6σ</span></label>
+      <label class="pill-toggle"><input type="checkbox" id="ovEMA20" checked /><span>EMA20</span></label>
     </div>
 
     <div class="sep"></div>
 
-    <button id="alertsBtn" class="btn-ghost" title="Avisar (toast + notificação + som) quando o auditor fizer uma chamada">🔔 Alertas</button>
-    <span id="auditorPill" class="auditor-pill">🛡️ AUDITOR · INICIANDO…</span>
+    <button id="alertsBtn" class="btn-ghost" title="Avisar (toast + notificação + som) quando a Colheitadeira agir">🔔 Alertas</button>
+    <label class="cycle-input" title="Margem total do ciclo da Colheitadeira (alavancagem 5x isolada)">🚜 Ciclo
+      <input id="cycleMargin" type="number" value="200" min="20" step="10" /> USDT</label>
+    <span id="auditorPill" class="auditor-pill">🚜 COLHEITADEIRA · INICIANDO…</span>
     <button id="refreshBtn" class="btn-ghost" title="Atualizar agora (o auditor já trabalha sozinho)">⟳ Atualizar</button>
   </div>
   <div id="status" class="status"></div>
@@ -118,14 +122,14 @@
 
     <aside class="side">
       <div class="card decision-card" id="decisionCard">
-        <div class="label" style="margin-bottom:8px">🎯 Próximo trade · decisão automática multi-timeframe</div>
-        <div class="muted">Analisando 5m · 15m · 30m · 1h · 4h…</div>
+        <div class="label" style="margin-bottom:8px">🚜 COLHEITADEIRA · reversão à média 1h (BTC perpétuo)</div>
+        <div class="muted">Auditor iniciando — gatilho: RSI14 ≤18 + fechamento abaixo da BB inferior (LONG) ou RSI14 ≥82 + acima da superior (SHORT), só em candle 1h fechado.</div>
       </div>
 
       <div class="card verdict-card" id="verdictCard">
         <div class="verdict-top">
           <div>
-            <div class="label">Veredito do gráfico atual</div>
+            <div class="label">Diagnóstico SMC do gráfico (auxiliar)</div>
             <div id="verdictState" class="verdict-state">AGUARDAR</div>
             <div id="verdictSub" class="verdict-sub">Aguardando análise…</div>
           </div>
@@ -169,7 +173,7 @@
 
       <div class="card">
         <div class="jr-head">
-          <h3>📒 Diário de sinais</h3>
+          <h3>📒 Ciclos da Colheitadeira</h3>
           <button id="jrClear" class="btn-mini">Limpar</button>
         </div>
         <div id="jrStats" class="jr-stats"></div>
@@ -185,7 +189,7 @@
 
   <div id="toasts" class="toasts"></div>
 
-  <script src="engine.js?v=10"></script>
-  <script src="app.js?v=10"></script>
+  <script src="engine.js?v=11"></script>
+  <script src="app.js?v=11"></script>
 </body>
 </html>
