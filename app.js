@@ -19,7 +19,7 @@ const TFS = ['1m', '5m', '15m', '30m', '1h', '4h', '1d'];
 const TF_MIN = { '1m': 1, '5m': 5, '15m': 15, '30m': 30, '1h': 60, '4h': 240, '1d': 1440 };
 const LADDER = ['1m', '5m', '15m', '30m', '1h', '4h', '1d'];
 const AUDIT_TFS = ['15m', '30m', '1h', '4h'];
-const AUDIT_BASE = ['BTCUSDT', 'ETHUSDT', 'SOLUSDT'];
+const AUDIT_BASE = ['BTCUSDT']; // FOCO ABSOLUTO: somente BTC/USDT é analisado
 const MIN_SCORE = 60;        // qualidade mínima para virar chamada
 const SWING = 5;             // calibração interna do auditor (sensibilidade SMC) — NÃO é parâmetro do usuário
 const VIGIL_SEC = 20;        // cadência fixa de vigília do auditor (segundos) — sempre ligado
@@ -131,7 +131,14 @@ function loadPrefs() {
   let p = {};
   try { p = JSON.parse(localStorage.getItem(PREF_KEY) || '{}'); } catch (e) {}
   if (p.overlays) Object.assign(state.overlays, p.overlays);
-  if (p.symbol) state.symbol = p.symbol;
+  // FOCO BTC: o ativo é sempre BTC/USDT — símbolo salvo em versões antigas é ignorado.
+  state.symbol = 'BTCUSDT';
+  // Diário de versões multi-ativo: remove registros que não sejam BTCUSDT.
+  try {
+    const j = JSON.parse(localStorage.getItem(JR_KEY) || '[]');
+    const btcOnly = j.filter(e => e.symbol === 'BTCUSDT');
+    if (btcOnly.length !== j.length) localStorage.setItem(JR_KEY, JSON.stringify(btcOnly));
+  } catch (e) {}
   if (p.tf && TFS.includes(p.tf)) state.tf = p.tf;
   // swing/vigília são internos do auditor (SWING/VIGIL_SEC): preferências antigas são ignoradas.
   state._prefs = p;
@@ -548,7 +555,7 @@ function renderAuditor() {
   const bestTxt = best ? `${baseAsset(best.symbol)} ${best.tf} ${best.plan.direction} · score ${best.score}` : '—';
   el.innerHTML =
     `<div class="label" style="margin-bottom:8px">🎯 Próximo trade · auditor em vigília</div>
-     <div class="dec-wait">⏳ <b>AGUARDANDO O MELHOR CENÁRIO</b> — varrendo BTC · ETH · SOL nos timeframes 15m–4h a cada ciclo.
+     <div class="dec-wait">⏳ <b>AGUARDANDO O MELHOR CENÁRIO</b> — varrendo o BTC/USDT nos timeframes 15m–4h a cada ciclo.
      ${near ? `<div class="dec-near">⚠ Cena mais próxima: <b>${baseAsset(near.symbol)} ${near.tf}</b> · ${near.kind} a ${near.distPct.toFixed(2)}% do preço (ainda não é chamada válida).</div>` : ''}
      <div class="dec-sub">Candidato em observação (só muda no <b>fechamento das velas</b>): <b>${bestTxt}</b>${best ? ` (mínimo para virar chamada: <b>${MIN_SCORE}</b>${best.plan && best.plan.mode === 'LIMIT' ? ` + confirmação em ${CONFIRM_EPOCHS} fechamentos` : ''})` : ''}. Nenhuma ação necessária — o auditor decide, plota no gráfico e avisa sozinho.</div></div>`;
 }
@@ -931,7 +938,7 @@ async function load() {
   document.body.classList.add('busy');
   setStatus('🛡️ Auditor varrendo o mercado…');
   try {
-    const auditSymbols = [...new Set([state.symbol, ...AUDIT_BASE])].slice(0, 4);
+    const auditSymbols = [...AUDIT_BASE]; // somente BTC/USDT
     const tasks = [], seen = new Set();
     const addTask = (sym, tf) => {
       const k = sym + '|' + tf;
@@ -1076,11 +1083,8 @@ function setTf(tf) {
   load();
 }
 function gotoCall(symbol, tf) {
-  if (symbol && symbol !== state.symbol) {
-    state.symbol = symbol;
-    $('symbolSel').value = symbol;
-    state.prevPrice = null;
-  }
+  // Foco absoluto em BTC/USDT: só o timeframe da chamada pode mudar.
+  state.symbol = 'BTCUSDT';
   if (tf && TFS.includes(tf)) state.tf = tf;
   state.fitNext = true;
   document.querySelectorAll('.tf-btn').forEach(b => b.classList.toggle('active', b.dataset.tf === state.tf));
@@ -1131,7 +1135,6 @@ if (typeof window !== 'undefined') window.addEventListener('DOMContentLoaded', (
   loadPrefs();
   const prefs = state._prefs || {};
 
-  $('symbolSel').value = state.symbol;
   if (prefs.balance != null) $('balance').value = prefs.balance;
   if (prefs.riskPct != null) $('riskPct').value = prefs.riskPct;
   const ovMap = { ovOB: 'ob', ovFVG: 'fvg', ovLiq: 'liq', ovBOS: 'bos', ovEMA: 'ema', ovVWAP: 'vwap' };
@@ -1141,13 +1144,6 @@ if (typeof window !== 'undefined') window.addEventListener('DOMContentLoaded', (
 
   document.querySelectorAll('.tf-btn').forEach(btn => {
     btn.addEventListener('click', () => setTf(btn.dataset.tf));
-  });
-  $('symbolSel').addEventListener('change', e => {
-    state.symbol = e.target.value;
-    state.fitNext = true;
-    state.prevPrice = null;
-    savePrefs();
-    load();
   });
   Object.entries(ovMap).forEach(([id, key]) => {
     $(id).addEventListener('change', e => {
