@@ -57,10 +57,12 @@ mostra dados reais assim que você o abre, em qualquer dispositivo.
   extremos de **1h** no BTC perpétuo. Dois gatilhos em candle **fechado** (mesma
   escada/economia): **(1) EXTREMO** — RSI14 ≤18 + fechamento abaixo da
   Bollinger(20, 2,6σ) = LONG (compra o pânico); RSI ≥82 + acima da superior =
-  SHORT; **(2) FLUSH&RECOVER** (padrão “foto”: pernada impulsiva → candle
-  climático de flush contrário ≥1,2% de corpo e ≥1,6×ATR fechando na extrema,
-  com RSI em crash/spike — dispara no fechamento do flush, antes da
-  recuperação completar; o espelho vende a euforia). O card “Leitura do
+  SHORT; **(2) TOPO&FLUSH / FUNDO&RECOVERY** (padrão “foto”: **venda** da
+  euforia no candle de clímax após pernada impulsiva — e o espelho, compra do
+  pânico no fundo; corpo ≥1,2% e ≥1,6×ATR fechando na extrema, com limiares
+  relaxados quando o RSI está extremo ≥75/≤25, nova extrema de 12 candles e
+  RSI em spike/crash — dispara no fechamento do candle de clímax, antes da
+  queda/recuperação completar). O card “Leitura do
   movimento” classifica o padrão ao vivo (pernada → flush → recuperação) e os
   flushes históricos são marcados no gráfico. O app arma o **FAÇA ISSO** com a
   escada retrocarregada (C1 base 10% · C2 −1,5% 17,5% · C3 −3,5% 27,5% · C4 −6%
