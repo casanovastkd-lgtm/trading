@@ -532,10 +532,51 @@ function analyze(candles, tf = '15m', swing = 5) {
   return { candles, trend, poi, plan, meta, ema: emaArr, rsi: rsiArr, macd: m, vwap: vwArr };
 }
 
+// --------------------------------------------------------------------------
+// Decisão automática: varre os timeframes e escolhe o MELHOR próximo trade.
+// Entrada: mapa { tf: resultadoDeAnalyze }. Saída: { chosen, candidates, nearestMiss }.
+// --------------------------------------------------------------------------
+function pickNextTrade(byTf, symbol) {
+  const LADDER = ['1m', '5m', '15m', '30m', '1h', '4h', '1d'];
+  const DECISION_TFS = ['5m', '15m', '30m', '1h', '4h'];
+  const candidates = [];
+  for (const tf of DECISION_TFS) {
+    const r = byTf && byTf[tf];
+    if (!r || !r.plan || !r.plan.valid) continue;
+    const higher = LADDER.slice(LADDER.indexOf(tf) + 1)
+      .map(t => byTf[t]).filter(Boolean)
+      .map(x => ({ tf: x.meta.tf, trend: x.trend }));
+    const sc = scoreSetup(r, higher);
+    candidates.push({
+      tf, trend: r.trend, plan: r.plan, poi: r.poi, res: r,
+      score: sc.score, grade: sc.grade, scoreItems: sc.items,
+      mode: r.plan.mode, distPct: r.plan.distPct, rr: r.plan.rr,
+    });
+  }
+  // Ranking: maior score; desempate: AGORA > PROGRAMADA; mais perto; maior RR.
+  candidates.sort((a, b) =>
+    b.score - a.score ||
+    (a.mode === 'NOW' ? 0 : 1) - (b.mode === 'NOW' ? 0 : 1) ||
+    a.distPct - b.distPct ||
+    b.rr - a.rr);
+  let nearestMiss = null;
+  if (!candidates.length && byTf) {
+    let bestD = Infinity;
+    for (const tf of DECISION_TFS) {
+      const r = byTf[tf];
+      if (r && r.poi) {
+        const d = Math.abs(r.poi.entry - r.meta.last_close) / r.meta.last_close;
+        if (d < bestD) { bestD = d; nearestMiss = { tf, kind: r.poi.kind, distPct: d * 100, boleta: r.plan.boleta }; }
+      }
+    }
+  }
+  return { symbol, chosen: candidates[0] || null, candidates, nearestMiss };
+}
+
 // Exporta para testes em Node (inofensivo no navegador).
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
     fetchKlines, fetchTicker24h, analyze, riskCalculator, detectTrend, buildPlan, findPoi,
-    macd, vwap, scoreSetup, multiTfAnalysis, ema, rsi, atr,
+    macd, vwap, scoreSetup, multiTfAnalysis, pickNextTrade, ema, rsi, atr,
   };
 }

@@ -52,6 +52,11 @@ mostra dados reais assim que você o abre, em qualquer dispositivo.
   da zona do POI + 0,5×ATR) e a entrada é no meio da zona (50% — consequent
   encroachment).
 
+- **🎯 Decisão automática do próximo trade:** o app varre 5m/15m/30m/1h/4h,
+  ranqueia os setups por score/confluência e escolhe **a melhor próxima
+  operação**, **plotada no gráfico** (zonas de gain/stop + entrada/TP1/TP2).
+  Botão **⛶ Expandir** (ou dois cliques no gráfico) para tela cheia.
+
 ## 🚀 Deploy (GitHub Pages — grátis, 1 clique)
 
 O workflow `.github/workflows/deploy.yml` publica automaticamente a cada push
