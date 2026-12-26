@@ -393,6 +393,46 @@ def analyze(tf: str = "15m", limit: int = 300, swing_length: int = 5) -> dict:
     return {"df": df, "trend": trend, "poi": poi, "plan": plan, "meta": meta}
 
 
+def synthetic_candles(tf: str = "15m", limit: int = 300, seed: int = 42) -> pd.DataFrame:
+    """Gera velas BTC-like para o modo demonstração quando a Binance está indisponível
+    (ex.: sandbox sem acesso à rede ou rate-limit). Permite exercitar toda a UI."""
+    rng = np.random.default_rng(seed)
+    minutes = {"1m": 1, "5m": 5, "15m": 15, "30m": 30, "1h": 60, "4h": 240}.get(tf, 15)
+    start = pd.Timestamp.now().floor(f"{minutes}min") - pd.Timedelta(minutes=minutes * (limit - 1))
+    t = pd.date_range(start=start, periods=limit, freq=f"{minutes}min")
+
+    reg = rng.integers(0, 3)
+    if reg == 0:  # alta com pullback
+        trend = np.concatenate([
+            np.linspace(0, 600, limit // 2),
+            np.linspace(600, 480, limit // 4),
+            np.linspace(480, 1150, limit // 4),
+        ])
+    elif reg == 1:  # baixa com pullback
+        trend = np.concatenate([
+            np.linspace(0, -500, limit // 2),
+            np.linspace(-500, -400, limit // 4),
+            np.linspace(-400, -950, limit // 4),
+        ])
+    else:  # lateral
+        trend = np.sin(np.linspace(0, 6 * np.pi, limit)) * 300
+
+    base = 60000.0
+    close = base + trend + np.cumsum(rng.normal(0, 8, limit)) + rng.normal(0, 25, limit)
+    open_ = close + rng.normal(0, 18, limit)
+    high = np.maximum(open_, close) + np.abs(rng.normal(0, 30, limit))
+    low = np.minimum(open_, close) - np.abs(rng.normal(0, 30, limit))
+    volume = rng.uniform(50, 250, limit)
+
+    df = pd.DataFrame({
+        "time": t, "open": open_, "high": high, "low": low,
+        "close": close, "volume": volume,
+    })
+    df = df.astype({c: "float64" for c in ["open", "high", "low", "close", "volume"]})
+    df.reset_index(drop=True, inplace=True)
+    return df
+
+
 def analyze_df(df: pd.DataFrame, tf: str = "15m", swing_length: int = 5) -> dict:
     """Igual a analyze(), mas recebe o DataFrame já coletado (permite cache do fetch)."""
     df = df.copy()

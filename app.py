@@ -203,18 +203,27 @@ if "result" not in st.session_state:
     st.session_state.result = None
 if "error" not in st.session_state:
     st.session_state.error = None
+if "demo" not in st.session_state:
+    st.session_state.demo = False
 
 if analyze_btn or st.session_state.result is None:
     try:
         with st.spinner("Baixando velas e calculando SMC…"):
-            df = fetch_candles(tf, limit)
+            try:
+                df = fetch_candles(tf, limit)
+                demo = False
+            except Exception:  # noqa: BLE001
+                # Fallback: dados sintéticos para o app continuar funcional
+                # (ex.: sandbox sem rede ou rate-limit da Binance).
+                df = ae.synthetic_candles(tf, limit)
+                demo = True
             result = ae.analyze_df(df, tf=tf, swing_length=swing)
         st.session_state.result = result
+        st.session_state.demo = demo
         st.session_state.error = None
     except Exception as e:  # noqa: BLE001
         st.session_state.error = (
-            "Não foi possível obter dados da Binance. Verifique a conexão ou tente outro timeframe.\n"
-            f"Detalhe: {e}"
+            "Não foi possível gerar a análise.\nDetalhe: {e}"
         )
 
 result = st.session_state.result
@@ -252,6 +261,11 @@ else:
         st.markdown(f'<div class="value mono">${fmt(meta["atr"])}</div>', unsafe_allow_html=True)
 
     st.caption(f"Timeframe {meta['tf']} · {meta['limit']} velas · atualizado {meta['updated']}")
+    if st.session_state.demo:
+        st.warning(
+            "⚠️ **Modo demonstração:** não foi possível acessar a Binance (sem rede ou "
+            "rate-limit). Exibindo dados sintéticos para fins de visualização."
+        )
 
     # ---- Gráfico ----
     st.plotly_chart(make_chart(result), use_container_width=True)
