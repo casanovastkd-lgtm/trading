@@ -2,11 +2,18 @@
  * app.js — BTC Institutional Vision · Terminal SMC + AUDITOR autônomo
  *
  * Filosofia "auditor": o app trabalha sozinho (vigília contínua), só emite
- * uma CHAMADA quando um cenário atinge qualidade mínima (score ≥ 60) e
- * MANTÉM essa chamada congelada até o desfecho (TP/SL/preenchimento/expiry/
- * invalidação) — oscilações de mercado NÃO trocam a recomendação
- * (anti flip-flop por histerese). A chamada ativa é a MESMA registrada no
- * diário de sinais, com níveis congelados, e é plotada no gráfico.
+ * uma CHAMADA quando um cenário atinge qualidade mínima (score ≥ 60).
+ * Estabilidade INTELIGENTE (não é "congelar e ignorar"):
+ *  - Decisões só no FECHAMENTO das velas de cada TF (a auditoria roda sobre
+ *    velas fechadas: o tick intra-vela nunca muda a recomendação);
+ *  - Identidade pela ZONA (OB/FVG), não pelo preço do tick: o mesmo setup
+ *    é reconhecido através dos ciclos;
+ *  - LIMIT exige confirmação em 2 fechamentos consecutivos da mesma zona;
+ *  - A chamada só termina por desfecho (TP/SL/preenchimento), invalidação
+ *    ESTRUTURAL (virada de tendência/mercado atravessa o stop) ou expiração
+ *    programada da ordem limite — distância do preço, sozinha, não troca nada;
+ *  - O gráfico plota SOMENTE a chamada cometida (nunca o plano instantâneo
+ *    do TF em tela, que oscila a cada tick).
  */
 const TFS = ['1m', '5m', '15m', '30m', '1h', '4h', '1d'];
 const TF_MIN = { '1m': 1, '5m': 5, '15m': 15, '30m': 30, '1h': 60, '4h': 240, '1d': 1440 };
@@ -17,6 +24,9 @@ const MIN_SCORE = 60;        // qualidade mínima para virar chamada
 const SWING = 5;             // calibração interna do auditor (sensibilidade SMC) — NÃO é parâmetro do usuário
 const VIGIL_SEC = 20;        // cadência fixa de vigília do auditor (segundos) — sempre ligado
 const UPGRADE_MARGIN = 15;   // vantagem mínima para substituir chamada não preenchida
+const CONFIRM_EPOCHS = 2;    // fechamentos consecutivos da MESMA zona para liberar ordem LIMIT
+const LIMIT_TTL = { '15m': 32, '30m': 24, '1h': 16, '4h': 8, '1d': 4 }; // validade da ordem limite (velas do TF dela)
+const STREAK_KEY = 'biv_audit_streak_v1';
 const YELLOW = '#F0B90B', GREEN = '#0ecb81', RED = '#f6465d', PURPLE = '#b18cff';
 const PREF_KEY = 'biv_prefs_v1', JR_KEY = 'biv_journal_v1';
 
@@ -26,6 +36,7 @@ const state = {
   alertsOn: false, autoSec: VIGIL_SEC, loading: false,
   candles: [], result: null, results: {}, bySymbol: {}, multi: [], ticker: null, lastScore: null,
   decision: null, incumbent: null, auditBest: null, auditCands: [], auditNearest: null,
+  auditStreak: null, auditEpochs: {}, auditConfirmed: false,
   lastNotifyAt: 0,
   chart: null, series: {}, priceLines: [], lwReady: false, fitNext: true,
   prevPrice: null, audioCtx: null,
@@ -231,17 +242,30 @@ function updateChart(res) {
     const l = S.candle.createPriceLine({ price, color, lineWidth: 1, lineStyle: style, axisLabelVisible: axis !== false, title });
     state.priceLines.push(l);
   };
-  // Se há chamada ativa do auditor NESTE símbolo/TF, plotamos os níveis
-  // CONGELADOS dela (não os do plano instantâneo do gráfico).
+  // O gráfico plota SOMENTE a chamada cometida pelo auditor neste
+  // símbolo/TF (níveis travados no fechamento que a gerou). NUNCA o plano
+  // instantâneo do TF em tela: ele se move a cada tick (a entrada "AGORA"
+  // é o preço atual) e fazia as linhas parecerem trocar sem parar.
   const inc = state.incumbent;
   const planLv = (inc && inc.symbol === state.symbol && inc.tf === state.tf)
     ? { entry: inc.entry, sl: inc.sl, tp1: inc.tp1, tp2: inc.tp2 }
-    : (res.plan.valid ? res.plan : null);
+    : null;
   if (planLv) {
     addLine(planLv.entry, YELLOW, 'Entrada', LS.Solid);
     addLine(planLv.sl, RED, 'SL', LS.Solid);
     addLine(planLv.tp1, PURPLE, 'TP1', LS.Solid);
     addLine(planLv.tp2, GREEN, 'Gain', LS.Solid);
+  }
+  const chip = $('chartCall');
+  if (inc && inc.symbol === state.symbol && inc.tf === state.tf) {
+    chip.textContent = `🛡️ Chamada ativa · ${inc.dir} · E $${fmtP(inc.entry)} · SL $${fmtP(inc.sl)} · Gain $${fmtP(inc.tp2)}`;
+    chip.className = 'chart-call mono on';
+  } else if (inc) {
+    chip.textContent = `🛡️ Chamada ativa fora deste gráfico: ${baseAsset(inc.symbol)} ${inc.tf} ${inc.dir} — use "Ver no gráfico" no painel do auditor`;
+    chip.className = 'chart-call mono';
+  } else {
+    chip.textContent = '🛡️ Auditor em vigília — sem chamada neste gráfico (decisões só no fechamento das velas)';
+    chip.className = 'chart-call mono';
   }
   if (state.overlays.liq) {
     c.filter(k => k.liq).slice(-3).forEach(k =>
@@ -404,46 +428,69 @@ function renderTiles(res) {
   $('chartTitle').textContent = `${baseAsset(state.symbol)}/USDT · ${state.tf} · Binance`;
 }
 function renderVerdict(res, score) {
+  // O veredito é a RECOMENDAÇÃO do auditor (chamada cometida), não o plano
+  // instantâneo do TF em tela — esse oscila a cada tick e foi a fonte do
+  // "as entradas mudam sem parar". Sem chamada ativa, o estado é AGUARDAR e
+  // o score exibido é rotulado como diagnóstico do gráfico em tela.
   const card = $('verdictCard');
-  const p = res.plan;
+  const inc = state.incumbent;
   card.classList.remove('is-long', 'is-short');
-  if (p.valid) {
-    card.classList.add(p.direction === 'LONG' ? 'is-long' : 'is-short');
-    $('verdictState').textContent = p.direction;
-    $('verdictSub').textContent = `${p.poi_kind} · ${p.mode === 'NOW' ? 'entrada agora (a mercado)' : 'ordem limite programada'} · alavancagem ${p.leverage}`;
+  let items = score.items, scNum = score.valid ? score.score : '–', scGrade = score.grade, scVal = score.valid ? score.score : 0;
+  if (inc) {
+    card.classList.add(inc.dir === 'LONG' ? 'is-long' : 'is-short');
+    $('verdictState').textContent = inc.dir;
+    $('verdictSub').textContent = `${inc.poi} · ${inc.mode === 'NOW' ? 'entrada agora (a mercado)' : 'ordem limite programada'} · ${baseAsset(inc.symbol)}/USDT ${inc.tf} · chamada do auditor`;
+    scNum = inc.score; scGrade = inc.grade; scVal = inc.score;
+    if (inc.scoreItems && inc.scoreItems.length) items = inc.scoreItems;
   } else {
+    const p = res.plan;
     $('verdictState').textContent = 'AGUARDAR';
-    $('verdictSub').textContent = p.boleta.replace('AGUARDAR — ', '');
+    $('verdictSub').textContent = p.valid
+      ? `Sem chamada do auditor — diagnóstico do gráfico: viés ${p.direction} (${p.poi_kind}), score ${score.score}. Não é recomendação.`
+      : p.boleta.replace('AGUARDAR — ', '');
   }
-  $('scoreNum').textContent = score.valid ? score.score : '–';
-  $('scoreGrade').textContent = score.grade;
+  $('scoreNum').textContent = scNum;
+  $('scoreGrade').textContent = scGrade;
   const fill = $('scoreBarFill');
-  fill.style.width = (score.valid ? score.score : 0) + '%';
-  fill.className = 'score-fill ' + (!score.valid ? '' : score.score >= 70 ? 't-high' : score.score >= 45 ? 't-mid' : 't-low');
-  $('scoreReasons').innerHTML = score.items.map(it =>
+  fill.style.width = scVal + '%';
+  fill.className = 'score-fill ' + (!scVal ? '' : scVal >= 70 ? 't-high' : scVal >= 45 ? 't-mid' : 't-low');
+  $('scoreReasons').innerHTML = items.map(it =>
     `<li class="${it.ok ? 'ok' : 'no'}"><span class="ic">${it.ok ? '✓' : '✗'}</span><span>${it.label}</span>` +
     (it.pts != null ? `<span class="pts">${it.pts}/${it.max}</span>` : '') + `</li>`).join('');
 }
 function renderBoleta(res, score) {
-  const p = res.plan, el = $('boleta');
-  if (!p.valid) {
-    el.innerHTML = `<div class="wait-box">⏳ ${p.boleta}</div>`;
+  // Boleta = SOMENTE a chamada cometida do auditor (níveis travados). Sem
+  // chamada ativa, AGUARDAR — nunca o plano instantâneo do TF em tela
+  // (era ele que "mudava a entrada a todo momento" no gráfico/painel).
+  const el = $('boleta');
+  const inc = state.incumbent;
+  if (!inc) {
+    const best = state.auditBest;
+    el.innerHTML = `<div class="wait-box">⏳ <b>AGUARDAR</b> — nenhuma chamada ativa neste ciclo de fechamentos.` +
+      (best ? `<div style="margin-top:6px;font-size:12px">Candidato em observação: <b>${baseAsset(best.symbol)} ${best.tf} ${best.plan.direction}</b> · score ${best.score}` +
+        (best.plan.mode === 'LIMIT' ? ` · aguardando confirmação no fechamento (${Math.min(state.auditStreak ? state.auditStreak.count : 1, CONFIRM_EPOCHS)}/${CONFIRM_EPOCHS})` : '') +
+        ` — só vira recomendação após confirmar no fechamento da vela.</div>` : '') +
+      `</div>`;
     return;
   }
-  const price = res.meta.last_close;
+  const p = { direction: inc.dir, mode: inc.mode, poi_kind: inc.poi, entry: inc.entry, sl: inc.sl,
+    tp1: inc.tp1, tp2: inc.tp2, rr: inc.rr, distPct: inc.distPct || 0, notes: inc.notes || [],
+    leverage: inc.leverage || '—' };
+  const refRes = (state.bySymbol[inc.symbol] || {})[inc.tf];
+  const price = refRes ? refRes.meta.last_close : inc.entry;
   const dist = lvl => ((lvl - price) / price * 100);
   const notes = (p.notes || []).map(n => `<div class="warn-note">⚠️ ${n}</div>`).join('');
   const lvl = (label, val, color, sub) =>
     `<div class="plan-lvl"><div class="label" style="color:${color}">${label}</div>` +
     `<div class="value mono">$${fmtP(val)}</div><div class="sub mono">${sub}</div></div>`;
   const modeLine = p.mode === 'NOW'
-    ? `<div class="mode-line now"><span class="mode-dot"></span><span><b>ENTRADA AGORA</b> — preço dentro da zona (${p.poi_kind}). Entrada <b>a mercado</b>, no preço atual.</span></div>`
-    : `<div class="mode-line limit"><span class="mode-dot"></span><span><b>ENTRADA PROGRAMADA</b> — ordem <b>limite</b> em $${fmtP(p.entry)} (${(p.distPct || 0).toFixed(2)}% do preço atual). Só executa se o preço voltar à zona.</span></div>`;
+    ? `<div class="mode-line now"><span class="mode-dot"></span><span><b>ENTRADA AGORA</b> — o preço estava dentro da zona (${p.poi_kind}) no fechamento que gerou a chamada. Entrada <b>a mercado</b> nos níveis travados abaixo.</span></div>`
+    : `<div class="mode-line limit"><span class="mode-dot"></span><span><b>ENTRADA PROGRAMADA</b> — ordem <b>limite</b> em $${fmtP(p.entry)} (estava a ${(p.distPct || 0).toFixed(2)}% no fechamento da chamada). Só executa se o preço voltar à zona; expira sozinha sem toque.</span></div>`;
   el.innerHTML =
     `<div class="card plan-card ${p.direction === 'LONG' ? 'long' : 'short'}">
       <div class="plan-head">
         <span class="badge ${p.direction === 'LONG' ? 'badge-long' : 'badge-short'}">${p.direction}</span>
-        <span class="plan-meta">${state.symbol} · ${state.tf} · ${p.poi_kind}</span>
+        <span class="plan-meta">${inc.symbol} · ${inc.tf} · ${p.poi_kind} · chamada do auditor</span>
         <button id="copyBtn" class="btn-mini" title="Copiar boleta como texto">⎘ Copiar</button>
       </div>
       ${modeLine}
@@ -456,7 +503,7 @@ function renderBoleta(res, score) {
       <div class="plan-foot">
         <span>Risk/Reward <b class="rr mono">1:${p.rr.toFixed(2)}</b></span>
         <span>Alavancagem sugerida <b>${p.leverage}</b></span>
-        <span>Score <b class="mono">${score.valid ? score.score + ' · ' + score.grade : '–'}</b></span>
+        <span>Score <b class="mono">${inc.score} · ${inc.grade}</b></span>
       </div>
     </div>${notes}`;
 }
@@ -489,7 +536,7 @@ function renderAuditor() {
          ${lvlMini('Entrada', inc.entry, YELLOW)}${lvlMini('Stop Loss', inc.sl, RED)}${lvlMini('TP1', inc.tp1, PURPLE)}${lvlMini('Gain (TP2)', inc.tp2, GREEN)}
        </div>
        <div class="dec-live">${statusTxt}${curR != null ? ` Agora: <b class="mono" style="color:${curR >= 0 ? 'var(--green)' : 'var(--red)'}">${curR >= 0 ? '+' : ''}${curR.toFixed(2)}R</b>.` : ''}
-       <br>🔒 Esta chamada fica <b>congelada até o desfecho</b> — o auditor não troca a recomendação por oscilações de mercado.</div>
+       <br>🔒 Níveis travados no fechamento que gerou a chamada. Só mudam por decisão em <b>fechamento de vela</b>, invalidação estrutural ou desfecho — oscilações tick a tick nunca trocam esta recomendação.</div>
        <div class="dec-actions">
          <button class="btn-mini" data-action="goto" data-symbol="${inc.symbol}" data-tf="${inc.tf}">📊 Ver no gráfico</button>
          <button class="btn-mini" data-action="copy">⎘ Copiar boleta</button>
@@ -503,7 +550,7 @@ function renderAuditor() {
     `<div class="label" style="margin-bottom:8px">🎯 Próximo trade · auditor em vigília</div>
      <div class="dec-wait">⏳ <b>AGUARDANDO O MELHOR CENÁRIO</b> — varrendo BTC · ETH · SOL nos timeframes 15m–4h a cada ciclo.
      ${near ? `<div class="dec-near">⚠ Cena mais próxima: <b>${baseAsset(near.symbol)} ${near.tf}</b> · ${near.kind} a ${near.distPct.toFixed(2)}% do preço (ainda não é chamada válida).</div>` : ''}
-     <div class="dec-sub">Melhor candidato neste instante: <b>${bestTxt}</b>${best ? ` (mínimo para virar chamada: <b>${MIN_SCORE}</b>)` : ''}. Nenhuma ação necessária — o auditor decide, plota no gráfico e avisa sozinho.</div></div>`;
+     <div class="dec-sub">Candidato em observação (só muda no <b>fechamento das velas</b>): <b>${bestTxt}</b>${best ? ` (mínimo para virar chamada: <b>${MIN_SCORE}</b>${best.plan && best.plan.mode === 'LIMIT' ? ` + confirmação em ${CONFIRM_EPOCHS} fechamentos` : ''})` : ''}. Nenhuma ação necessária — o auditor decide, plota no gráfico e avisa sozinho.</div></div>`;
 }
 function renderMulti(res, multi) {
   const rows = [{ tf: state.tf, trend: res.trend, current: true }].concat(multi || []);
@@ -568,9 +615,9 @@ function renderRisk(res) {
   if (state.incumbent) {
     entry = state.incumbent.entry; sl = state.incumbent.sl; dir = state.incumbent.dir;
     $('rkSizeLabel').textContent = `Tamanho (${baseAsset(state.incumbent.symbol)})`;
-  } else if (res.plan.valid) {
-    entry = res.plan.entry; sl = res.plan.sl; dir = res.plan.direction;
   } else {
+    // Sem chamada: SIMULAÇÃO declarada no preço atual do gráfico em tela
+    // (nunca apresentada como recomendação do auditor).
     entry = res.meta.last_close;
     dir = res.trend === 'BAIXA' ? 'SHORT' : 'LONG';
     const atr = res.meta.atr || entry * 0.005;
@@ -632,9 +679,20 @@ function evaluateJournalMulti(bySymbol) {
   });
   if (changed) saveJournal(j);
 }
+function sig5(v) { return v == null ? '—' : String(Number(Number(v).toPrecision(5))); }
+// Identidade ESTÁVEL do setup: ativo|TF|direção|tipo|topo|fundo DA ZONA.
+// Não inclui o preço de entrada: numa entrada "AGORA" o preço muda a cada
+// tick, mas a zona (o OB/FVG) é a mesma — é ela que o auditor reconhece.
+function zoneKeyOf(cand) {
+  const poi = cand.poi || {};
+  return `${cand.symbol}|${cand.tf}|${cand.plan.direction}|${poi.kind || cand.plan.poi_kind || '?'}|${sig5(poi.top)}|${sig5(poi.bottom)}`;
+}
+function incZoneKey(e) {
+  return e.zoneKey || `${e.symbol}|${e.tf}|${e.dir}|${e.poi}|${sig5(e.zoneTop)}|${sig5(e.zoneBottom)}`;
+}
 function candKey(cand) {
   const last = cand.res.candles[cand.res.candles.length - 1];
-  return `${cand.symbol}|${cand.tf}|${cand.plan.direction}|${cand.plan.entry.toFixed(4)}|${last.time}`;
+  return `${zoneKeyOf(cand)}|${last.time}`;
 }
 function commitCall(cand) {
   const p = cand.plan;
@@ -644,7 +702,8 @@ function commitCall(cand) {
   const existing = j.find(e => e.key === key);
   if (existing) return existing;
   const e = {
-    key, symbol: cand.symbol, tf: cand.tf, dir: p.direction,
+    key, zoneKey: zoneKeyOf(cand), scoreItems: cand.scoreItems || null, notes: p.notes || [], leverage: p.leverage || null,
+    symbol: cand.symbol, tf: cand.tf, dir: p.direction,
     entry: p.entry, sl: p.sl, tp1: p.tp1, tp2: p.tp2, rr: p.rr,
     score: cand.score, grade: cand.grade, poi: p.poi_kind, mode: p.mode || 'LIMIT', distPct: p.distPct || 0,
     zoneTop: cand.poi ? cand.poi.top : null, zoneBottom: cand.poi ? cand.poi.bottom : null,
@@ -700,43 +759,80 @@ function eligibleCall(cand) {
   if (cand.plan.mode === 'LIMIT' && (cand.plan.distPct || 0) > 1.2) return false;
   return true;
 }
-function incumbentStatus(e, bySymbol) {
+function limitTtl(tf) { return LIMIT_TTL[tf] || 24; }
+// Encerramento INTELIGENTE da chamada (sem drift de preço):
+//  - LIMIT não preenchida expira após LIMIT_TTL velas DO SEU TF (validade
+//    programada da ordem, como numa corretora) — o preço se afastar sozinho
+//    NÃO cancela nem troca a recomendação;
+//  - Invalidação só ESTRUTURAL, avaliada nas velas FECHADAS do TF da chamada:
+//    tendência virar contra a direção, ou fechamento além do stop.
+//  - Preenchida/AGORA: encerra só pelo desfecho (evaluateEntry: TP/SL).
+function incumbentStatus(e, bySymbol, closedBySymbol) {
+  const resClosed = closedBySymbol && closedBySymbol[e.symbol] && closedBySymbol[e.symbol][e.tf];
   const res = bySymbol && bySymbol[e.symbol] && bySymbol[e.symbol][e.tf];
-  if (!res) return 'alive';
-  if (e.mode === 'LIMIT' && !e.filled) {
-    const ageCandles = res.candles.filter(k => k.time > e.candleTime).length;
-    if (ageCandles > 80) return 'expired';
-    const riskDist = Math.abs(e.entry - e.sl);
-    const distNowPct = Math.abs(res.meta.last_close - e.entry) / e.entry * 100;
-    const driftLimit = Math.max(riskDist > 0 ? (3.5 * riskDist / e.entry * 100) : 0, (e.distPct || 0) * 1.8 + 0.3);
-    if (distNowPct > driftLimit) return 'invalidated';
-    return 'alive';
+  const closedCandles = (resClosed && resClosed.candles) || (res && res.candles) || [];
+  if (resClosed) {
+    const opposite = e.dir === 'LONG' ? resClosed.trend === 'BAIXA' : resClosed.trend === 'ALTA';
+    if (opposite) return 'invalidated';
+    const cp = resClosed.meta.last_close;
+    if (e.dir === 'LONG' && cp < e.sl) return 'invalidated';
+    if (e.dir === 'SHORT' && cp > e.sl) return 'invalidated';
   }
-  return 'alive'; // preenchida/AGORA: encerra só pelo desfecho (evaluateEntry)
+  if (e.mode === 'LIMIT' && !e.filled) {
+    const ageCandles = closedCandles.filter(k => k.time > e.candleTime).length;
+    if (ageCandles > limitTtl(e.tf)) return 'expired';
+  }
+  return 'alive';
 }
-function auditCycle(bySymbol) {
+// Confirmação progressiva: conta FECHAMENTOS consecutivos da mesma zona
+// (épocas novas do TF candidato). Persistida para sobreviver ao reload.
+function loadStreak() {
+  if (state.auditStreak) return state.auditStreak;
+  try {
+    const s = JSON.parse(localStorage.getItem(STREAK_KEY) || 'null');
+    if (s && s.key) state.auditStreak = s;
+  } catch (e) {}
+  return state.auditStreak;
+}
+function saveStreak(s) {
+  state.auditStreak = s;
+  try {
+    if (s) localStorage.setItem(STREAK_KEY, JSON.stringify(s));
+    else localStorage.removeItem(STREAK_KEY);
+  } catch (e) {}
+}
+function auditCycle(bySymbol, closedBySymbol, epochs) {
+  // bySymbol = análises com vela em formação (desfechos ao vivo: TP/SL/fill).
+  // closedBySymbol = análises SÓ com velas fechadas (decisões do auditor) —
+  // idênticas dentro da mesma vela, imunes ao ruído tick a tick.
+  // epochs = { "SYM|tf": tempo do último fechamento } de cada TF auditado.
+  closedBySymbol = closedBySymbol || bySymbol || {};
+  epochs = epochs || {};
+
   // 1) Desfechos naturais das chamadas abertas (TP/SL/preenchimento)
   const beforeActive = new Set(loadJournal().filter(e => e.status === 'ACTIVE').map(e => e.key));
   evaluateJournalMulti(bySymbol);
   loadJournal().filter(e => beforeActive.has(e.key) && e.status !== 'ACTIVE').forEach(notifyOutcome);
 
-  // 2) Incumbente = chamada ativa (se houver)
+  // 2) Incumbente = chamada ativa (se houver); encerra só por motivo estrutural
   let j = loadJournal();
   let inc = [...j].reverse().find(e => e.status === 'ACTIVE') || null;
   let event = null;
   if (inc) {
-    const st = incumbentStatus(inc, bySymbol);
+    const st = incumbentStatus(inc, bySymbol, closedBySymbol);
     if (st === 'invalidated' || st === 'expired') {
       inc.status = st === 'invalidated' ? 'INVALIDATED' : 'EXPIRED';
       inc.achievedR = 0; inc.closedAt = Date.now();
       saveJournal(j);
       event = { type: st, entry: inc };
+      const sk = loadStreak();
+      if (sk && sk.key === incZoneKey(inc)) saveStreak(null); // zona encerrada não se reconfirma sozinha
       inc = null;
     }
   }
 
-  // 3) Varredura global (símbolos × timeframes auditados)
-  const picks = Object.entries(bySymbol || {}).map(([sym, byTf]) => pickNextTrade(byTf, sym));
+  // 3) Varredura global sobre velas FECHADAS (símbolos × timeframes auditados)
+  const picks = Object.entries(closedBySymbol || {}).map(([sym, byTf]) => pickNextTrade(byTf, sym));
   const cands = picks.flatMap(p => p.candidates.map(c => ({ ...c, symbol: p.symbol })));
   cands.sort(rankCmp);
   const best = cands[0] || null;
@@ -748,20 +844,54 @@ function auditCycle(bySymbol) {
   });
   state.auditCands = cands; state.auditBest = best; state.auditNearest = nearest;
 
-  // 4) Decisão — SEM incumbente: só fala se atingir o mínimo de qualidade.
-  //    COM incumbente: mantém a chamada (anti flip-flop); troca apenas diante
-  //    de oportunidade AGORA decisivamente superior (+UPGRADE_MARGIN).
+  // 4) Épocas: quais TFs fecharam vela nova desde a última decisão?
+  const advanced = new Set();
+  Object.entries(epochs).forEach(([k, t]) => {
+    if (state.auditEpochs[k] !== t) { advanced.add(k); state.auditEpochs[k] = t; }
+  });
+
+  // 5) Confirmação em FECHAMENTOS da mesma zona (LIMIT: 2; NOW: o próprio
+  //    fechamento já é o filtro — nada de reação a tick intra-vela).
+  let streak = loadStreak();
+  let confirmed = false;
+  if (best && eligibleCall(best)) {
+    const zk = zoneKeyOf(best);
+    const bKey = best.symbol + '|' + best.tf;
+    const bEpoch = epochs[bKey];
+    if (!streak || streak.key !== zk) {
+      streak = { key: zk, count: 1, symTf: bKey, lastEpoch: bEpoch };
+      saveStreak(streak);
+    } else if (advanced.has(bKey) && streak.lastEpoch !== bEpoch) {
+      streak.count += 1; streak.lastEpoch = bEpoch;
+      saveStreak(streak);
+    }
+    confirmed = best.plan.mode === 'NOW' || streak.count >= CONFIRM_EPOCHS;
+  } else if (streak && advanced.has(streak.symTf)) {
+    saveStreak(null); streak = null; // a zona sumiu num fechamento: confirmação zera
+  }
+  state.auditConfirmed = confirmed;
+
+  // 6) Decisão — SEM incumbente: fala só com candidato elegível CONFIRMADO.
+  //    COM incumbente LIMIT não preenchida: troca apenas por AGORA confirmado
+  //    decisivamente superior (+UPGRADE_MARGIN) após a chamada ter vivido
+  //    pelo menos 2 fechamentos do TF dela.
   if (!inc) {
-    if (best && eligibleCall(best)) {
+    if (best && confirmed) {
       inc = commitCall(best);
       event = { type: 'call', entry: inc };
     }
-  } else if (best && !inc.filled && best.plan.mode === 'NOW' && best.score >= inc.score + UPGRADE_MARGIN && candKey(best) !== inc.key) {
-    const jj = loadJournal();
-    const old = jj.find(e => e.key === inc.key);
-    if (old) { old.status = 'REPLACED'; old.achievedR = 0; old.closedAt = Date.now(); saveJournal(jj); }
-    inc = commitCall(best);
-    event = { type: 'upgrade', entry: inc };
+  } else if (best && confirmed && !inc.filled && best.plan.mode === 'NOW' &&
+             best.score >= inc.score + UPGRADE_MARGIN && zoneKeyOf(best) !== incZoneKey(inc)) {
+    const incClosed = closedBySymbol[inc.symbol] && closedBySymbol[inc.symbol][inc.tf];
+    const incAge = incClosed ? incClosed.candles.filter(k => k.time > inc.candleTime).length : 99;
+    if (incAge >= 2) {
+      const jj = loadJournal();
+      const old = jj.find(e => e.key === inc.key);
+      if (old) { old.status = 'REPLACED'; old.achievedR = 0; old.closedAt = Date.now(); saveJournal(jj); }
+      if (streak && streak.key === incZoneKey(inc)) saveStreak(null);
+      inc = commitCall(best);
+      event = { type: 'upgrade', entry: inc };
+    }
   }
 
   state.incumbent = loadJournal().reverse().find(e => e.status === 'ACTIVE') || null;
@@ -813,21 +943,34 @@ async function load() {
     const fetchOne = async ([sym, tf]) => {
       try {
         const c = await fetchKlines(sym, tf, state.limit);
-        return [sym, tf, analyze(c, tf, state.swing)];
+        return [sym, tf, c];
       } catch (e) { return [sym, tf, null]; }
     };
     const [pairs, ticker] = await Promise.all([
       Promise.all(tasks.map(fetchOne)),
       fetchTicker24h(state.symbol).catch(() => null),
     ]);
-    const bySymbol = {};
-    pairs.forEach(([sym, tf, r]) => { if (r) { (bySymbol[sym] = bySymbol[sym] || {})[tf] = r; } });
+    const bySymbol = {}, closedBySymbol = {}, epochs = {};
+    pairs.forEach(([sym, tf, c]) => {
+      if (!c) return;
+      (bySymbol[sym] = bySymbol[sym] || {})[tf] = analyze(c, tf, state.swing);
+      // Auditoria: SÓ velas fechadas (descarta a vela em formação). Dentro da
+      // mesma vela o resultado é idêntico a cada vigília — a recomendação
+      // só pode mudar quando uma vela FECHA, nunca por tick intra-vela.
+      if (AUDIT_TFS.includes(tf) || tf === '1d') {
+        const closed = c.slice(0, -1);
+        if (closed.length > 50) {
+          (closedBySymbol[sym] = closedBySymbol[sym] || {})[tf] = analyze(closed, tf, state.swing);
+          epochs[sym + '|' + tf] = closed[closed.length - 1].time;
+        }
+      }
+    });
     const byTf = bySymbol[state.symbol] || {};
     const res = byTf[state.tf];
     if (!res) throw new Error('sem dados para ' + state.symbol + ' ' + state.tf + ' (tente novamente)');
 
     state.bySymbol = bySymbol;
-    auditCycle(bySymbol); // decide/mantém a chamada ANTES de renderizar
+    auditCycle(bySymbol, closedBySymbol, epochs); // decide/mantém a chamada ANTES de renderizar
 
     const higherFor = tf => LADDER.slice(LADDER.indexOf(tf) + 1)
       .map(t => byTf[t]).filter(Boolean)
@@ -852,8 +995,8 @@ async function load() {
 
     const inc = state.incumbent;
     setStatus(inc
-      ? `🛡️ Chamada ativa: ${inc.symbol} ${inc.tf} ${inc.dir} (score ${inc.score}) · atualizado às ${new Date().toLocaleTimeString('pt-BR')}`
-      : `🛡️ Em vigília${state.auditBest ? ` · melhor candidato score ${state.auditBest.score}` : ''} · atualizado às ${new Date().toLocaleTimeString('pt-BR')}`);
+      ? `🛡️ Chamada ativa: ${inc.symbol} ${inc.tf} ${inc.dir} (score ${inc.score}) · níveis travados no fechamento · atualizado às ${new Date().toLocaleTimeString('pt-BR')}`
+      : `🛡️ Em vigília — decisões só no fechamento das velas${state.auditBest ? ` · candidato em observação score ${state.auditBest.score}` : ''} · atualizado às ${new Date().toLocaleTimeString('pt-BR')}`);
     setConn(true);
   } catch (e) {
     setStatus('Falha ao obter dados da Binance: ' + e.message, true);
@@ -912,9 +1055,11 @@ function copyText(txt) {
   }
 }
 function copyPlan() {
-  const res = state.result;
-  if (!res || !res.plan.valid) return;
-  copyText(planToText(state.symbol, state.tf, res.plan, state.lastScore));
+  // Copia SOMENTE a chamada cometida do auditor (nunca o plano instantâneo
+  // do TF em tela, que oscila a cada tick).
+  const inc = state.incumbent;
+  if (!inc) { toast('Sem chamada ativa', 'O auditor está em vigília — nenhuma recomendação para copiar.', 'info'); return; }
+  copyText(planToText(inc.symbol, inc.tf, incumbentAsPlan(inc), inc));
 }
 function incumbentAsPlan(e) {
   return {
@@ -1029,6 +1174,7 @@ if (typeof window !== 'undefined') window.addEventListener('DOMContentLoaded', (
   $('riskPct').addEventListener('input', () => { renderRisk(state.result); savePrefs(); });
   $('jrClear').addEventListener('click', () => {
     saveJournal([]);
+    saveStreak(null);
     state.incumbent = null;
     renderJournal();
     renderAuditor();
@@ -1076,6 +1222,7 @@ if (typeof window !== 'undefined') window.addEventListener('DOMContentLoaded', (
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
     evaluateEntry, incumbentStatus, rankCmp, eligibleCall, auditCycle, commitCall,
-    MIN_SCORE, UPGRADE_MARGIN, AUDIT_TFS, loadJournal, saveJournal, state,
+    zoneKeyOf, incZoneKey, limitTtl, loadStreak, saveStreak,
+    MIN_SCORE, UPGRADE_MARGIN, CONFIRM_EPOCHS, LIMIT_TTL, AUDIT_TFS, loadJournal, saveJournal, state,
   };
 }

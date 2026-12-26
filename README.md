@@ -54,10 +54,15 @@ mostra dados reais assim que você o abre, em qualquer dispositivo.
 
 - **🛡️ Auditor autônomo (zero clique):** a cada 20s (padrão) o app varre
   **BTC/ETH/SOL × 15m/30m/1h/4h**, ranqueia por score e só "fala" quando um
-  cenário atinge o mínimo de qualidade (score ≥ 60). A chamada é **plotada no
-  gráfico** (zonas de gain/stop + entrada/TP1/TP2) e **fica congelada até o
-  desfecho** — nada de recomendação trocando a cada oscilação (anti flip-flop
-  com histerese). Botão **⛶ Expandir** (ou dois cliques) para tela cheia.
+  cenário atinge o mínimo de qualidade (score ≥ 60). Estabilidade
+  inteligente (sem "congelar"): as decisões usam **só velas fechadas** —
+  nunca o tick intra-vela —, ordens limite exigem **confirmação em 2
+  fechamentos da mesma zona**, a identidade do setup é a **zona** (OB/FVG),
+  não o preço, e a chamada só termina por desfecho, invalidação estrutural
+  (virada de tendência) ou expiração programada da ordem limite. O gráfico
+  plota **somente a chamada cometida** (zonas de gain/stop + entrada/TP1/TP2),
+  nunca o plano instantâneo do TF em tela. Botão **⛶ Expandir** (ou dois
+  cliques) para tela cheia.
 
 ## 🚀 Deploy (GitHub Pages — grátis, 1 clique)
 
