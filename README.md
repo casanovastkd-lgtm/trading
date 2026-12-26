@@ -62,7 +62,10 @@ mostra dados reais assim que você o abre, em qualquer dispositivo.
   ≥70 + RSI ≤25 → COMPRA**. O padrão flush/clímax (TOPO&FLUSH/FUNDO&RECOVERY)
   entra como contexto confirmado no ciclo, e os extremos históricos são
   marcados no gráfico; o card “Extremômetro” mostra os dois scores e os
-  componentes ao vivo. A mecânica de execução segue a da COLHEITADEIRA:
+  componentes ao vivo. **Trocar o timeframe do gráfico não muda a
+  recomendação**: veredito, card do ciclo, boleta e calculadora são fixos no
+  fechamento de 1h (outros TFs são só leitura visual do gráfico). A mecânica
+  de execução segue a da COLHEITADEIRA:
   escada retrocarregada (C1 base 10% · C2 ∓1,5% 17,5% · C3 ∓3,5% 27,5% · C4
   ∓6% 45% da margem do ciclo, isolada 5x, step 0,001) + disjuntor STOP-MARKET
   a ±8,5% da base; operador posiciona uma vez e confirma, e o app **audita
