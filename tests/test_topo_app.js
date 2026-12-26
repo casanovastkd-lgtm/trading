@@ -14,7 +14,9 @@ function reset(){ A.state.colh={cycles:[],guards:A.freshColhGuards()}; A.saveCol
 function topoSeries(bodyPct){
   const cs=[]; let p=60000;
   const push=(o,h,l,c)=>cs.push({time:0,open:o,high:h,low:l,close:c,volume:10});
-  for(let i=0;i<40;i++){ const o=p; p*=(1+0.0016); push(o,Math.max(o,p)*1.0012,Math.min(o,p)*0.9988,p); }
+  const steps=(n,rate)=>{ for(let i=0;i<n;i++){ const o=p; p*=(1+rate); push(o,Math.max(o,p)*1.0012,Math.min(o,p)*0.9988,p); } };
+  const pull=(n,rate)=>{ for(let i=0;i<n;i++){ const o=p; p*=(1-rate); push(o,Math.max(o,p)*1.001,Math.min(o,p)*0.999,p); } };
+  steps(32, 0.0016); steps(4, 0.00352); pull(6, 0.0025); steps(6, 0.0025); pull(6, 0.0022); steps(5, 0.0028);
   for(let i=0;i<2;i++){ const o=p; p=o*1.0005; push(o,o*1.001,o*0.999,p); }
   push(p, p*(1+bodyPct/100+0.002), p*0.999, p*(1+bodyPct/100));
   cs.forEach((c,i)=>{ c.time = T0 - (cs.length-1-i)*H; });

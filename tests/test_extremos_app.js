@@ -14,7 +14,9 @@ function closedFrom(cs){ const rr=rsi(cs.map(c=>c.close),14); return { meta:{rsi
 function legClimax(dir){ // dir SHORT=topo euforia, LONG=fundo pânico
   const cs=[]; let p=60000; const sgn=dir==='SHORT'?1:-1;
   const push=(o,h,l,c,v)=>cs.push({time:0,open:o,high:h,low:l,close:c,volume:v});
-  for(let i=0;i<40;i++){ const o=p; p*=(1+sgn*0.0016); push(o,Math.max(o,p)*1.0012,Math.min(o,p)*0.9988,p,10+i*0.3); }
+  const steps=(n,rate,v)=>{ for(let i=0;i<n;i++){ const o=p; p*=(1+sgn*rate); push(o,Math.max(o,p)*1.0012,Math.min(o,p)*0.9988,p,v); } };
+  const pull=(n,rate)=>{ for(let i=0;i<n;i++){ const o=p; p*=(1-sgn*rate); push(o,Math.max(o,p)*1.001,Math.min(o,p)*0.999,p,14); } };
+  steps(32, 0.0016, 12); steps(4, 0.00352, 16); pull(6, 0.0025); steps(6, 0.0025, 16); pull(6, 0.0022); steps(5, 0.0028, 18);
   for(let i=0;i<2;i++){ const o=p; p=o*(1+sgn*0.0005); push(o,o*1.001,o*0.999,p,18); }
   if(dir==='SHORT') push(p,p*1.016,p*0.999,p*1.014,45); else push(p,p*1.001,p*0.984,p*0.986,45);
   cs.forEach((c,i)=>{ c.time=T0-(cs.length-1-i)*H; });

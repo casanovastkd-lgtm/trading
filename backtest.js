@@ -90,6 +90,7 @@ function simulate(candles, opts) {
   const guards = { rearmLong: true, rearmShort: true, cooldownUntil: 0 };
   const dayPnl = new Map();
   const cycles = [];
+  let blockedSR = 0;
   const dayKey = t => new Date(t).toISOString().slice(0, 10);
 
   const ret24 = i => (i >= 24 && candles[i - 24].close > 0) ? (candles[i].close / candles[i - 24].close - 1) * 100 : null;
@@ -130,11 +131,20 @@ function simulate(candles, opts) {
       sig.dir === 'LONG' && !guards.rearmLong ? 'histerese-long' :
       sig.dir === 'SHORT' && !guards.rearmShort ? 'histerese-short' : null;
     if (blocked) { i++; continue; }
+    // Confluência S/R (como no app): extrema do candle de clímax a <=1,5xATR da banda.
+    const _win = candles.slice(Math.max(0, i - 299), i + 1);
+    const _zones = E.detectSRZones(_win);
+    const _conf = E.srConfluence(_zones, c.close, sig.dir, ind.atr[i] || 0, { lo: c.low, hi: c.high });
+    if (_conf.grade !== 'PLENA' && _conf.grade !== 'FORTE') { blockedSR++; i++; continue; }
+    const _tz = E.srTargetZone(_zones, c.close, sig.dir);
 
     const lad = E.buildLadder(c.close, sig.dir, o.margin);
     const cyc = {
       dir: sig.dir, score: sig.score, base: c.close, baseTime: c.time, baseIdx: i,
       layers: lad.layers.map(l => ({ ...l, filled: false })), sl: lad.sl,
+      srGrade: _conf.grade, srMid: _conf.zone ? +_conf.zone.mid.toFixed(2) : null,
+      srStop: _conf.zone ? +((sig.dir === 'SHORT' ? _conf.zone.top + 0.5 * (ind.atr[i] || c.close * 0.003) : _conf.zone.bottom - 0.5 * (ind.atr[i] || c.close * 0.003))).toFixed(2) : null,
+      srTargetMid: _tz ? +_tz.mid.toFixed(2) : null,
       trailActive: false, trailExtreme: null, outcome: null, exitPrice: null, exitTime: null, pnl: null,
     };
     const sgn = sig.dir === 'LONG' ? 1 : -1;
@@ -199,11 +209,13 @@ function simulate(candles, opts) {
     expectancy: closed.length ? +(totalPnl / closed.length).toFixed(2) : 0,
     winrate: closed.length ? +((closed.filter(c2 => (c2.pnl || 0) > 0).length / closed.length) * 100).toFixed(1) : 0,
     maxDrawdown: +maxDd.toFixed(2),
+    bloqueadosSR: blockedSR,
     avgDurationH: closed.length ? +((closed.reduce((a, c2) => a + (c2.exitTime - c2.baseTime) / H, 0) ) / closed.length).toFixed(1) : 0,
     detail: closed.map(c2 => ({
       time: new Date(c2.baseTime).toISOString(), dir: c2.dir, score: c2.score,
       base: +c2.base.toFixed(2), outcome: c2.outcome,
       exit: c2.exitPrice != null ? +c2.exitPrice.toFixed(2) : null,
+      srGrade: c2.srGrade, srMid: c2.srMid, srStop: c2.srStop, srTargetMid: c2.srTargetMid,
       pnl: c2.pnl, fills: c2.layers.filter(l => l.filled).length,
       durH: +((c2.exitTime - c2.baseTime) / H).toFixed(1),
     })),
@@ -211,7 +223,7 @@ function simulate(candles, opts) {
 }
 
 function fmtSummary(label, r) {
-  return `${label} | ciclos ${r.cycles} | colheitas ${r.colheitas} | disjuntores ${r.disjuntores} | razão ${r.ratio} | PnL $${r.totalPnl} | expectancy $${r.expectancy}/ciclo | winrate ${r.winrate}% | DD $${r.maxDrawdown} | ${JSON.stringify(r.outcomes)}`;
+  return `${label} | ciclos ${r.cycles} | colheitas ${r.colheitas} | disjuntores ${r.disjuntores} | razão ${r.ratio} | PnL $${r.totalPnl} | expectancy $${r.expectancy}/ciclo | winrate ${r.winrate}% | DD $${r.maxDrawdown} | sem-confluência ${r.bloqueadosSR || 0} | ${JSON.stringify(r.outcomes)}`;
 }
 
 async function main() {
