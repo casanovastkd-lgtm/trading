@@ -27,12 +27,15 @@ const UPGRADE_MARGIN = 15;   // vantagem mínima para substituir chamada não pr
 const CONFIRM_EPOCHS = 2;    // fechamentos consecutivos da MESMA zona para liberar ordem LIMIT
 const LIMIT_TTL = { '15m': 32, '30m': 24, '1h': 16, '4h': 8, '1d': 4 }; // validade da ordem limite (velas do TF dela)
 const STREAK_KEY = 'biv_audit_streak_v1';
+const COLH_KEY = 'biv_colheitadeira_v1';   // ciclos + guardas da COLHEITADEIRA
+const COLH_TF = '1h';                      // timeframe de decisão da estratégia
 const YELLOW = '#F0B90B', GREEN = '#0ecb81', RED = '#f6465d', PURPLE = '#b18cff';
 const PREF_KEY = 'biv_prefs_v1', JR_KEY = 'biv_journal_v1';
 
 const state = {
-  symbol: 'BTCUSDT', tf: '15m', swing: SWING, limit: 300,
-  overlays: { ob: true, fvg: true, liq: true, bos: true, ema: true, vwap: true },
+  symbol: 'BTCUSDT', tf: COLH_TF, swing: SWING, limit: 300,
+  overlays: { ob: true, fvg: true, liq: true, bos: true, ema: true, vwap: true, bb: true, ema20: true },
+  cycleMargin: 200, colh: null, colhInfo: null,
   alertsOn: false, autoSec: VIGIL_SEC, loading: false,
   candles: [], result: null, results: {}, bySymbol: {}, multi: [], ticker: null, lastScore: null,
   decision: null, incumbent: null, auditBest: null, auditCands: [], auditNearest: null,
@@ -121,7 +124,7 @@ function savePrefs() {
   try {
     localStorage.setItem(PREF_KEY, JSON.stringify({
       symbol: state.symbol, tf: state.tf,
-      overlays: state.overlays,
+      overlays: state.overlays, cycleMargin: state.cycleMargin,
       balance: $('balance') ? $('balance').value : 1000,
       riskPct: $('riskPct') ? $('riskPct').value : 1,
     }));
@@ -131,15 +134,17 @@ function loadPrefs() {
   let p = {};
   try { p = JSON.parse(localStorage.getItem(PREF_KEY) || '{}'); } catch (e) {}
   if (p.overlays) Object.assign(state.overlays, p.overlays);
+  if (p.cycleMargin > 0) state.cycleMargin = p.cycleMargin;
   // FOCO BTC: o ativo é sempre BTC/USDT — símbolo salvo em versões antigas é ignorado.
   state.symbol = 'BTCUSDT';
+  // COLHEITADEIRA decide em 1h: o gráfico abre em 1h (os demais TFs são só visualização).
+  state.tf = COLH_TF;
   // Diário de versões multi-ativo: remove registros que não sejam BTCUSDT.
   try {
     const j = JSON.parse(localStorage.getItem(JR_KEY) || '[]');
     const btcOnly = j.filter(e => e.symbol === 'BTCUSDT');
     if (btcOnly.length !== j.length) localStorage.setItem(JR_KEY, JSON.stringify(btcOnly));
   } catch (e) {}
-  if (p.tf && TFS.includes(p.tf)) state.tf = p.tf;
   // swing/vigília são internos do auditor (SWING/VIGIL_SEC): preferências antigas são ignoradas.
   state._prefs = p;
 }
@@ -192,6 +197,9 @@ function initChart() {
   S.vol = chart.addHistogramSeries({ priceScaleId: 'vol', priceFormat: { type: 'volume' } });
   S.ema = chart.addLineSeries({ color: YELLOW, lineWidth: 1, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false });
   S.vwap = chart.addLineSeries({ color: PURPLE, lineWidth: 1, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false });
+  S.ema20 = chart.addLineSeries({ color: '#4db3ff', lineWidth: 2, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false });
+  S.bbU = chart.addLineSeries({ color: 'rgba(177,140,255,0.45)', lineWidth: 1, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false });
+  S.bbL = chart.addLineSeries({ color: 'rgba(177,140,255,0.45)', lineWidth: 1, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false });
   S.rsi = chart.addLineSeries({ priceScaleId: 'rsi', color: PURPLE, lineWidth: 1 });
   S.macdHist = chart.addHistogramSeries({ priceScaleId: 'macd' });
   S.macdLine = chart.addLineSeries({ priceScaleId: 'macd', color: '#4db3ff', lineWidth: 1, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false });
@@ -234,6 +242,11 @@ function updateChart(res) {
   })));
   S.ema.setData(state.overlays.ema ? toLine(res.ema) : []);
   S.vwap.setData(state.overlays.vwap ? toLine(res.vwap) : []);
+  if (S.ema20) S.ema20.setData(state.overlays.ema20 && res.ema20 ? toLine(res.ema20) : []);
+  if (S.bbU && res.bb) {
+    S.bbU.setData(state.overlays.bb ? toLine(res.bb.upper) : []);
+    S.bbL.setData(state.overlays.bb ? toLine(res.bb.lower) : []);
+  }
   S.rsi.setData(toLine(res.rsi));
   if (res.macd) {
     S.macdHist.setData(toLine(res.macd.hist).map(d => ({ ...d, color: d.value >= 0 ? 'rgba(14,203,129,0.55)' : 'rgba(246,70,93,0.55)' })));
@@ -249,29 +262,34 @@ function updateChart(res) {
     const l = S.candle.createPriceLine({ price, color, lineWidth: 1, lineStyle: style, axisLabelVisible: axis !== false, title });
     state.priceLines.push(l);
   };
-  // O gráfico plota SOMENTE a chamada cometida pelo auditor neste
-  // símbolo/TF (níveis travados no fechamento que a gerou). NUNCA o plano
-  // instantâneo do TF em tela: ele se move a cada tick (a entrada "AGORA"
-  // é o preço atual) e fazia as linhas parecerem trocar sem parar.
-  const inc = state.incumbent;
-  const planLv = (inc && inc.symbol === state.symbol && inc.tf === state.tf)
-    ? { entry: inc.entry, sl: inc.sl, tp1: inc.tp1, tp2: inc.tp2 }
-    : null;
-  if (planLv) {
-    addLine(planLv.entry, YELLOW, 'Entrada', LS.Solid);
-    addLine(planLv.sl, RED, 'SL', LS.Solid);
-    addLine(planLv.tp1, PURPLE, 'TP1', LS.Solid);
-    addLine(planLv.tp2, GREEN, 'Gain', LS.Solid);
-  }
+  // COLHEITADEIRA: o gráfico (em 1h) plota a ESCADA do ciclo — base/C2/C3/C4,
+  // preço médio preenchido e disjuntor — e nada mais como "recomendação".
+  // Em outros TFs, nenhum nível de trade é desenhado (só SMC/BB/EMA20 como
+  // leitura visual do operador).
+  const cyc = activeColheitaCycle();
   const chip = $('chartCall');
-  if (inc && inc.symbol === state.symbol && inc.tf === state.tf) {
-    chip.textContent = `🛡️ Chamada ativa · ${inc.dir} · E $${fmtP(inc.entry)} · SL $${fmtP(inc.sl)} · Gain $${fmtP(inc.tp2)}`;
+  if (cyc && state.tf === COLH_TF) {
+    const avg = cycleAvg(cyc);
+    cyc.layers.forEach(l => {
+      if (l.cancelled) return;
+      const col = l.filled ? 'rgba(14,203,129,0.85)' : (l.name === 'C1' ? YELLOW : 'rgba(148,163,184,0.85)');
+      addLine(l.price, col, l.name, l.filled ? LS.Solid : LS.Dashed);
+    });
+    if (avg != null) addLine(avg, '#4db3ff', 'MÉDIO', LS.Solid);
+    addLine(cyc.sl, RED, 'DISJUNTOR', LS.Solid);
+    if (cyc.trailActive && cyc.trailExtreme != null) {
+      addLine(trailTriggerPrice(cyc), PURPLE, 'TRAIL', LS.Dotted);
+    }
+    chip.textContent = `🚜 Ciclo ${cyc.dir} · médio $${fmtP(avg != null ? avg : cyc.base)} · ${cycleFilledCount(cyc)}/4 camadas · disjuntor $${fmtP(cyc.sl)}`;
     chip.className = 'chart-call mono on';
-  } else if (inc) {
-    chip.textContent = `🛡️ Chamada ativa fora deste gráfico: ${baseAsset(inc.symbol)} ${inc.tf} ${inc.dir} — use "Ver no gráfico" no painel do auditor`;
+  } else if (cyc) {
+    chip.textContent = `🚜 Ciclo ${cyc.dir} ativo no BTC 1h — volte para o 1h para ver a escada`;
     chip.className = 'chart-call mono';
   } else {
-    chip.textContent = '🛡️ Auditor em vigília — sem chamada neste gráfico (decisões só no fechamento das velas)';
+    const info = state.colhInfo;
+    chip.textContent = state.tf === COLH_TF && info && info.rsi != null
+      ? `🚜 Colheitadeira em vigília · RSI 1h ${info.rsi.toFixed(0)} · fecha ${info.dir === 'LONG' ? 'abaixo' : 'acima'} da banda $${fmtP(info.dir === 'LONG' ? info.bbLower : info.bbUpper)} p/ disparar`
+      : '🚜 Colheitadeira em vigília — decisões só no fechamento do candle 1h';
     chip.className = 'chart-call mono';
   }
   if (state.overlays.liq) {
@@ -329,14 +347,16 @@ function drawTradeOverlay() {
     const ctx = overlayCtx;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, w, h);
-    const inc = state.incumbent;
-    if (!inc || inc.symbol !== state.symbol || inc.tf !== state.tf) return;
-    const p = inc;
+    const cyc = activeColheitaCycle();
+    if (!cyc || state.tf !== COLH_TF) return;
+    const avg = cycleAvg(cyc);
+    if (avg == null) return;
+    const ema20Now = state.result && state.result.meta ? state.result.meta.ema20 : null;
     const ps = state.series.candle.priceScale();
-    const yEntry = ps.priceToCoordinate(p.entry);
-    const ySL = ps.priceToCoordinate(p.sl);
-    const yTP1 = ps.priceToCoordinate(p.tp1);
-    const yTP2 = ps.priceToCoordinate(p.tp2);
+    const yEntry = ps.priceToCoordinate(avg);
+    const ySL = ps.priceToCoordinate(cyc.sl);
+    const yTP2 = ema20Now != null ? ps.priceToCoordinate(ema20Now) : null;
+    const yTP1 = null;
     if (yEntry == null || ySL == null || yTP2 == null) return;
     let plotW = w - 70;
     try { if (typeof ps.width === 'function' && ps.width() > 0) plotW = w - ps.width(); } catch (e) {}
@@ -369,11 +389,269 @@ function drawTradeOverlay() {
       ctx.fillStyle = color;
       ctx.fillText(txt, x, y + 1);
     };
-    lab('GAIN +' + Number(p.rr).toFixed(1) + 'R', x0 + 10, (yTopP + yBotP) / 2, '#0ecb81');
-    lab('STOP −1R', x0 + 10, (yTopR + yBotR) / 2, '#f6465d');
-    if (yTP1 != null) lab('TP1', x0 + 10, yTP1 - 6, '#b18cff');
-    lab((p.mode === 'NOW' ? 'ENTRADA $' : 'LIMITE $') + fmtP(p.entry), x0 + 10, yEntry - 8, '#F0B90B');
+    lab('ALVO · toque EMA20', x0 + 10, (yTopP + yBotP) / 2, '#0ecb81');
+    lab('DISJUNTOR', x0 + 10, (yTopR + yBotR) / 2, '#f6465d');
+    lab('MÉDIO $' + fmtP(avg), x0 + 10, yEntry - 8, '#4db3ff');
   } catch (e) { /* o overlay nunca pode quebrar o terminal */ }
+}
+
+/* ---------------- COLHEITADEIRA: estado, guardas, auditoria e diretivas ---------------- */
+function freshColhGuards() { return { rearmLong: true, rearmShort: true, cooldownUntil: 0 }; }
+function loadColheita() {
+  if (state.colh) return state.colh;
+  let c = null;
+  try { c = JSON.parse(localStorage.getItem(COLH_KEY) || 'null'); } catch (e) {}
+  if (!c || !Array.isArray(c.cycles)) c = { cycles: [], guards: freshColhGuards() };
+  if (!c.guards) c.guards = freshColhGuards();
+  state.colh = c;
+  return c;
+}
+function saveColheita() { try { localStorage.setItem(COLH_KEY, JSON.stringify(state.colh)); } catch (e) {} }
+function activeColheitaCycle() {
+  const c = loadColheita();
+  return c.cycles.find(x => x.status === 'ARMED' || x.status === 'ACTIVE') || null;
+}
+function cycleFilledLayers(cyc) { return cyc.layers.filter(l => l.filled); }
+function cycleFilledCount(cyc) { return cycleFilledLayers(cyc).length; }
+function cycleAvg(cyc) {
+  const f = cycleFilledLayers(cyc);
+  if (!f.length) return null;
+  const q = f.reduce((a, l) => a + l.qty, 0);
+  return q > 0 ? f.reduce((a, l) => a + l.fillPrice * l.qty, 0) / q : null;
+}
+function cycleFilledQty(cyc) { return cycleFilledLayers(cyc).reduce((a, l) => a + l.qty, 0); }
+function cycleFilledMargin(cyc) { return cycleFilledLayers(cyc).reduce((a, l) => a + l.margin, 0); }
+function cycleFilledNotional(cyc) { return cycleFilledLayers(cyc).reduce((a, l) => a + l.fillPrice * l.qty, 0); }
+function cyclePnl(cyc, price) {
+  const sgn = cyc.dir === 'LONG' ? 1 : -1;
+  let pnl = 0;
+  cycleFilledLayers(cyc).forEach(l => { pnl += sgn * l.qty * (price - l.fillPrice); });
+  pnl -= cycleFilledNotional(cyc) * (COLH.COST_PCT / 100);
+  return pnl;
+}
+function trailTriggerPrice(cyc) {
+  if (!cyc.trailActive || cyc.trailExtreme == null) return null;
+  return cyc.dir === 'LONG'
+    ? cyc.trailExtreme * (1 - COLH.TRAIL_OFF_PCT / 100)
+    : cyc.trailExtreme * (1 + COLH.TRAIL_OFF_PCT / 100);
+}
+function colheitaRatio() {
+  const c = loadColheita();
+  const col = c.cycles.filter(x => x.outcome === 'COLHEITA' || x.outcome === 'TRAILING').length;
+  const dis = c.cycles.filter(x => x.outcome === 'DISJUNTOR').length;
+  return { col, dis, ratio: dis === 0 ? (col > 0 ? '∞' : '—') : (col / dis).toFixed(1) };
+}
+function todayPnlUsdt() {
+  const c = loadColheita();
+  const t = new Date().toDateString();
+  return c.cycles
+    .filter(x => x.closedAt && new Date(x.closedAt).toDateString() === t && x.pnlUsdt != null)
+    .reduce((a, x) => a + x.pnlUsdt, 0);
+}
+function bancaUsdt() {
+  const el = $('balance');
+  const v = el ? parseFloat(el.value) : NaN;
+  return v > 0 ? v : 1000;
+}
+function guardStatus(info) {
+  const g = loadColheita().guards;
+  const now = Date.now();
+  const items = [];
+  const cd = g.cooldownUntil && g.cooldownUntil > now;
+  items.push({ ok: !cd, label: cd ? `Cooldown pós-disjuntor — faltam ${Math.max(0, Math.ceil((g.cooldownUntil - now) / 360000) / 10)}h` : 'Cooldown livre (6h só após disjuntor)' });
+  const dyPct = todayPnlUsdt() / bancaUsdt() * 100;
+  items.push({ ok: dyPct > COLH.DAY_GUARD_PCT, label: `Guarda diária: ${dyPct >= 0 ? '+' : ''}${dyPct.toFixed(2)}% da banca hoje (pausa abaixo de ${COLH.DAY_GUARD_PCT}%)` });
+  const r24 = info ? info.ret24 : null;
+  items.push({ ok: r24 == null || Math.abs(r24) <= COLH.CASCADE_PCT, label: `Cascata: retorno 24h ${r24 == null ? '—' : (r24 >= 0 ? '+' : '') + r24.toFixed(1) + '%'} (bloqueia novos ciclos acima de ${COLH.CASCADE_PCT}%)` });
+  items.push({ ok: g.rearmLong, label: g.rearmLong ? 'Histerese LONG rearmada' : `Histerese LONG bloqueada — rearma quando o RSI14 voltar a ${COLH.REARM_LONG_RSI}` });
+  items.push({ ok: g.rearmShort, label: g.rearmShort ? 'Histerese SHORT rearmada' : `Histerese SHORT bloqueada — rearma quando o RSI14 voltar a ${COLH.REARM_SHORT_RSI}` });
+  return items;
+}
+function nextDirective(cyc, price, ema20Now) {
+  if (!cyc) return '';
+  if (cyc.status === 'ARMED') return 'Posicione as ordens na corretora (perpétuo BTC, margem isolada 5x) e toque em "✓ Ordens posicionadas".';
+  if (cyc.trailActive) {
+    return `Trailing ativo — extremo $${fmtP(cyc.trailExtreme)}: FECHAR TUDO se voltar a $${fmtP(trailTriggerPrice(cyc))} (recuo de ${COLH.TRAIL_OFF_PCT}%).`;
+  }
+  const avg = cycleAvg(cyc);
+  if (price != null && avg != null) {
+    const sgn = cyc.dir === 'LONG' ? 1 : -1;
+    const gainPct = sgn * (price - avg) / avg * 100;
+    if (ema20Now != null) {
+      const touched = cyc.dir === 'LONG' ? price >= ema20Now : price <= ema20Now;
+      if (touched && gainPct >= COLH.MIN_GAIN_PCT) return `FECHAR TUDO — toque na EMA20 ($${fmtP(ema20Now)}) com ganho de ${gainPct.toFixed(2)}% sobre o médio.`;
+      if (touched) return `Preço na EMA20, mas o ganho sobre o médio é ${gainPct.toFixed(2)}% (< ${COLH.MIN_GAIN_PCT}%) — aguardando.`;
+    }
+  }
+  const pend = cyc.layers.find(l => !l.filled && !l.cancelled);
+  if (pend && price != null) {
+    const falta = Math.abs(price - pend.price) / price * 100;
+    return `Aguardando ${pend.name} @ $${fmtP(pend.price)} — faltam ${falta.toFixed(2)}% do preço atual.`;
+  }
+  return 'Auditando o ciclo — próximos eventos: preenchimento de camada, toque na EMA20, trailing ou disjuntor.';
+}
+function ordersText(cyc) {
+  const side = cyc.dir === 'LONG' ? 'compra' : 'venda';
+  const lines = [
+    `🚜 COLHEITADEIRA · BTC/USDT PERP (isolada ${COLH.LEVERAGE}x) · ${cyc.dir}`,
+    `Base/gatilho: $${fmtP(cyc.base)} · RSI ${cyc.triggerRsi != null ? cyc.triggerRsi.toFixed(0) : '—'} · margem do ciclo $${fmtP(cyc.marginTotal)}`,
+    '',
+  ];
+  cyc.layers.forEach(l => {
+    lines.push(`${l.name} · LIMITE ${side} ${l.qty.toFixed(3)} BTC @ $${fmtP(l.price)} (margem $${fmtP(l.margin)})`);
+  });
+  lines.push(`DISJUNTOR · STOP-MARKET ${cyc.dir === 'LONG' ? 'venda' : 'compra'} reduceOnly @ $${fmtP(cyc.sl)}`);
+  lines.push('', `Saída: fechar tudo no toque da EMA20(1h) (ganho mín +${COLH.MIN_GAIN_PCT}% s/ médio) · trailing ${COLH.TRAIL_ON_PCT}%/${COLH.TRAIL_OFF_PCT}% · time stop ${COLH.TIME_STOP_H}h`);
+  return lines.join('\n');
+}
+function ordersRowsHtml(cyc) {
+  const side = cyc.dir === 'LONG' ? 'COMPRA' : 'VENDA';
+  let h = cyc.layers.map(l => {
+    const st = l.cancelled ? '<span class="ord-state" style="color:var(--muted)">CANCELADA</span>'
+      : l.filled ? '<span class="ord-state" style="color:var(--green)">✓ PREENCHIDA</span>'
+      : '<span class="ord-state" style="color:var(--yellow)">LIMITE</span>';
+    return `<div class="ord-row"><span class="ord-name">${l.name} <span class="muted">${side} ${l.qty.toFixed(3)} BTC</span></span><span class="mono">$${fmtP(l.price)}</span>${st}</div>`;
+  }).join('');
+  h += `<div class="ord-row"><span class="ord-name" style="color:var(--red)">DISJUNTOR <span class="muted">STOP-MARKET reduceOnly</span></span><span class="mono">$${fmtP(cyc.sl)}</span><span class="ord-state" style="color:var(--red)">±${COLH.SL_PCT}% da base</span></div>`;
+  return h;
+}
+function closeColheitaCycle(cyc, outcome, price) {
+  const c = loadColheita();
+  cyc.status = 'CLOSED'; cyc.outcome = outcome; cyc.closePrice = price; cyc.closedAt = Date.now();
+  cyc.pnlUsdt = +cyclePnl(cyc, price).toFixed(2);
+  if (cyc.dir === 'LONG') c.guards.rearmLong = false; else c.guards.rearmShort = false;
+  if (outcome === 'DISJUNTOR') c.guards.cooldownUntil = Date.now() + COLH.COOLDOWN_H * 3600000;
+  saveColheita();
+  const pnlTxt = `${cyc.pnlUsdt >= 0 ? '+' : ''}$${fmtP(cyc.pnlUsdt)}`;
+  let title = '', body = '', kind = 'info';
+  if (outcome === 'COLHEITA') { title = '🚜 Colheita realizada!'; body = `BTC 1h ${cyc.dir} · toque na EMA20 · PnL est. ${pnlTxt}`; kind = 'long'; }
+  else if (outcome === 'TRAILING') { title = '🚜 Colheita com trailing!'; body = `BTC 1h ${cyc.dir} · overshoot realizado · PnL est. ${pnlTxt}`; kind = 'long'; }
+  else if (outcome === 'DISJUNTOR') { title = '🛑 Disjuntor atingido'; body = `BTC 1h ${cyc.dir} · stop a ±${COLH.SL_PCT}% da base · PnL est. ${pnlTxt} · cooldown de ${COLH.COOLDOWN_H}h`; kind = 'short'; }
+  else if (outcome === 'TEMPO') { title = `⌛ Time stop (${COLH.TIME_STOP_H}h)`; body = `BTC 1h ${cyc.dir} · extremo não reverteu · PnL est. ${pnlTxt}`; kind = 'info'; }
+  else return;
+  toast(title, body, kind);
+  if (state.alertsOn) { beep(); notifyBrowser('Colheitadeira — ' + title, body); }
+}
+function colheitaCycle(bySymbol, closedBySymbol, epochs, tickerPrice) {
+  const col = loadColheita();
+  const closed1h = closedBySymbol && closedBySymbol.BTCUSDT && closedBySymbol.BTCUSDT[COLH_TF];
+  const full1h = bySymbol && bySymbol.BTCUSDT && bySymbol.BTCUSDT[COLH_TF];
+  epochs = epochs || {};
+  const epKey = 'BTCUSDT|' + COLH_TF;
+  const epochNow = epochs[epKey];
+  const advanced1h = epochNow != null && state.auditEpochs[epKey] !== epochNow;
+  if (epochNow != null) state.auditEpochs[epKey] = epochNow;
+  if (closed1h) {
+    state.colhInfo = {
+      rsi: closed1h.meta.rsi, close: closed1h.meta.last_close,
+      bbLower: closed1h.meta.bbLower, bbUpper: closed1h.meta.bbUpper, ema20: closed1h.meta.ema20,
+      ret24: ret24h(closed1h.candles),
+    };
+  }
+  // Histerese: rearma o lado quando o RSI14 do fechamento volta à zona neutra.
+  if (advanced1h && closed1h && closed1h.meta.rsi != null) {
+    const r = closed1h.meta.rsi;
+    let ch = false;
+    if (r >= COLH.REARM_LONG_RSI && !col.guards.rearmLong) { col.guards.rearmLong = true; ch = true; }
+    if (r <= COLH.REARM_SHORT_RSI && !col.guards.rearmShort) { col.guards.rearmShort = true; ch = true; }
+    if (ch) saveColheita();
+  }
+  // Auditoria de ciclo confirmado: fills por toque de preço + saídas.
+  let cyc = activeColheitaCycle();
+  if (cyc && cyc.status === 'ACTIVE' && full1h) {
+    const price = tickerPrice != null ? tickerPrice : full1h.meta.last_close;
+    const fut = full1h.candles.filter(k => k.time > cyc.baseTime);
+    let filledNew = false;
+    cyc.layers.forEach(l => {
+      if (l.filled || l.cancelled) return;
+      const hit = fut.find(k => cyc.dir === 'LONG' ? k.low <= l.price : k.high >= l.price);
+      if (hit) {
+        l.filled = true; l.fillPrice = l.price; l.filledAt = hit.time; filledNew = true;
+        toast('🚜 Camada preenchida', `${l.name} ${cyc.dir} @ $${fmtP(l.price)} · médio agora $${fmtP(cycleAvg(cyc))}`, 'ok');
+      }
+    });
+    if (filledNew) saveColheita();
+    const avg = cycleAvg(cyc);
+    const emaNow = full1h.meta.ema20;
+    if (cyc.trailActive && avg != null) {
+      const since = fut.filter(k => k.time >= (cyc.trailAt || 0));
+      if (cyc.dir === 'LONG') {
+        const mx = Math.max(price, ...since.map(k => k.high));
+        if (mx > cyc.trailExtreme) { cyc.trailExtreme = mx; saveColheita(); }
+      } else {
+        const mn = Math.min(price, ...since.map(k => k.low));
+        if (mn < cyc.trailExtreme) { cyc.trailExtreme = mn; saveColheita(); }
+      }
+    }
+    const sgn = cyc.dir === 'LONG' ? 1 : -1;
+    const gainPct = avg != null ? sgn * (price - avg) / avg * 100 : null;
+    const slHit = cyc.dir === 'LONG'
+      ? (price <= cyc.sl || fut.some(k => k.low <= cyc.sl))
+      : (price >= cyc.sl || fut.some(k => k.high >= cyc.sl));
+    const trig = trailTriggerPrice(cyc);
+    if (slHit) { closeColheitaCycle(cyc, 'DISJUNTOR', cyc.sl); cyc = null; }
+    else if (cyc.trailActive && trig != null && (cyc.dir === 'LONG' ? price <= trig : price >= trig)) { closeColheitaCycle(cyc, 'TRAILING', price); cyc = null; }
+    else if (avg != null && emaNow != null && gainPct >= COLH.MIN_GAIN_PCT &&
+             (cyc.dir === 'LONG' ? price >= emaNow : price <= emaNow)) { closeColheitaCycle(cyc, 'COLHEITA', price); cyc = null; }
+    else if (avg != null && !cyc.trailActive && gainPct >= COLH.TRAIL_ON_PCT) {
+      cyc.trailActive = true; cyc.trailAt = Date.now(); cyc.trailExtreme = price;
+      cyc.layers.forEach(l => { if (!l.filled) l.cancelled = true; });
+      saveColheita();
+      toast('🚜 Overshoot — trailing ativado', `Médio $${fmtP(avg)}: acompanhando o extremo; camadas pendentes canceladas.`, 'ok');
+    }
+    if (cyc && (Date.now() - (cyc.baseTime + 3600000)) > COLH.TIME_STOP_H * 3600000) {
+      closeColheitaCycle(cyc, 'TEMPO', price); cyc = null;
+    }
+  }
+  // Novo sinal: só no fechamento de candle 1h NOVO, com as quatro guardas livres.
+  if (!activeColheitaCycle() && advanced1h && closed1h) {
+    const sig = colheitaSignal(closed1h);
+    if (sig) {
+      const g = col.guards;
+      let blocked = null;
+      if (g.cooldownUntil > Date.now()) blocked = 'cooldown pós-disjuntor';
+      else if (todayPnlUsdt() / bancaUsdt() * 100 <= COLH.DAY_GUARD_PCT) blocked = 'guarda diária (−8%)';
+      else if (state.colhInfo.ret24 != null && Math.abs(state.colhInfo.ret24) > COLH.CASCADE_PCT) blocked = 'cascata 24h';
+      else if (sig.dir === 'LONG' && !g.rearmLong) blocked = 'histerese LONG';
+      else if (sig.dir === 'SHORT' && !g.rearmShort) blocked = 'histerese SHORT';
+      if (!blocked) {
+        const lad = buildLadder(sig.close, sig.dir, state.cycleMargin);
+        const lastClosed = closed1h.candles[closed1h.candles.length - 1];
+        const nc = {
+          key: `COLH|${sig.dir}|${lastClosed.time}`, symbol: 'BTCUSDT', tf: COLH_TF, dir: sig.dir,
+          base: sig.close, baseTime: lastClosed.time, triggerRsi: sig.rsi,
+          marginTotal: state.cycleMargin, leverage: COLH.LEVERAGE,
+          layers: lad.layers, sl: lad.sl, fullAvg: lad.fullAvg, fullAvgPct: lad.fullAvgPct,
+          status: 'ARMED', outcome: null, trailActive: false, trailExtreme: null, trailAt: null,
+          createdAt: Date.now(), closedAt: null, closePrice: null, pnlUsdt: null,
+        };
+        col.cycles.push(nc);
+        if (col.cycles.length > 200) col.cycles = col.cycles.slice(-200);
+        saveColheita();
+        const msg = `BTC 1h ${sig.dir} · base $${fmtP(sig.close)} · RSI ${sig.rsi.toFixed(0)} · disjuntor $${fmtP(lad.sl)} — veja o FAÇA ISSO.`;
+        toast('🚜 COLHEITADEIRA — FAÇA ISSO', msg, sig.dir === 'LONG' ? 'long' : 'short');
+        if (state.alertsOn) { beep(); notifyBrowser('Colheitadeira — sinal ' + sig.dir, msg); }
+      } else {
+        state.colhInfo.blocked = blocked;
+      }
+    }
+  }
+}
+function confirmColheita() {
+  const cyc = activeColheitaCycle();
+  if (!cyc || cyc.status !== 'ARMED') return;
+  cyc.status = 'ACTIVE'; cyc.confirmedAt = Date.now();
+  saveColheita();
+  toast('🚜 Ordens confirmadas', 'O auditor passa a acompanhar fills, médio, EMA20, trailing e disjuntor.', 'ok');
+  renderAuditor(); renderBoleta(state.result, state.lastScore); renderJournal(); updateChart(state.result);
+}
+function discardColheita() {
+  const cyc = activeColheitaCycle();
+  if (!cyc || cyc.status !== 'ARMED') return;
+  cyc.status = 'CLOSED'; cyc.outcome = 'CANCELLED'; cyc.closedAt = Date.now();
+  saveColheita();
+  toast('🚜 Ciclo descartado', 'Nenhuma ordem foi posicionada — o auditor volta à vigília.', 'info');
+  renderAuditor(); renderBoleta(state.result, state.lastScore); renderJournal(); updateChart(state.result);
 }
 
 /* ---------------- renders ---------------- */
@@ -435,129 +713,109 @@ function renderTiles(res) {
   $('chartTitle').textContent = `${baseAsset(state.symbol)}/USDT · ${state.tf} · Binance`;
 }
 function renderVerdict(res, score) {
-  // O veredito é a RECOMENDAÇÃO do auditor (chamada cometida), não o plano
-  // instantâneo do TF em tela — esse oscila a cada tick e foi a fonte do
-  // "as entradas mudam sem parar". Sem chamada ativa, o estado é AGUARDAR e
-  // o score exibido é rotulado como diagnóstico do gráfico em tela.
+  // Diagnóstico SMC do gráfico em tela (auxiliar do operador). A decisão de
+  // trade é EXCLUSIVAMENTE da Colheitadeira (card acima) — este painel nunca
+  // é a recomendação.
   const card = $('verdictCard');
-  const inc = state.incumbent;
+  const p = res.plan;
   card.classList.remove('is-long', 'is-short');
-  let items = score.items, scNum = score.valid ? score.score : '–', scGrade = score.grade, scVal = score.valid ? score.score : 0;
-  if (inc) {
-    card.classList.add(inc.dir === 'LONG' ? 'is-long' : 'is-short');
-    $('verdictState').textContent = inc.dir;
-    $('verdictSub').textContent = `${inc.poi} · ${inc.mode === 'NOW' ? 'entrada agora (a mercado)' : 'ordem limite programada'} · ${baseAsset(inc.symbol)}/USDT ${inc.tf} · chamada do auditor`;
-    scNum = inc.score; scGrade = inc.grade; scVal = inc.score;
-    if (inc.scoreItems && inc.scoreItems.length) items = inc.scoreItems;
+  if (p.valid) {
+    card.classList.add(p.direction === 'LONG' ? 'is-long' : 'is-short');
+    $('verdictState').textContent = p.direction;
+    $('verdictSub').textContent = `${p.poi_kind} · ${p.mode === 'NOW' ? 'na zona agora' : 'limite programada'} · leitura auxiliar do gráfico`;
   } else {
-    const p = res.plan;
     $('verdictState').textContent = 'AGUARDAR';
-    $('verdictSub').textContent = p.valid
-      ? `Sem chamada do auditor — diagnóstico do gráfico: viés ${p.direction} (${p.poi_kind}), score ${score.score}. Não é recomendação.`
-      : p.boleta.replace('AGUARDAR — ', '');
+    $('verdictSub').textContent = p.boleta.replace('AGUARDAR — ', '');
   }
-  $('scoreNum').textContent = scNum;
-  $('scoreGrade').textContent = scGrade;
+  $('scoreNum').textContent = score.valid ? score.score : '–';
+  $('scoreGrade').textContent = score.grade;
   const fill = $('scoreBarFill');
-  fill.style.width = scVal + '%';
-  fill.className = 'score-fill ' + (!scVal ? '' : scVal >= 70 ? 't-high' : scVal >= 45 ? 't-mid' : 't-low');
-  $('scoreReasons').innerHTML = items.map(it =>
+  fill.style.width = (score.valid ? score.score : 0) + '%';
+  fill.className = 'score-fill ' + (!score.valid ? '' : score.score >= 70 ? 't-high' : score.score >= 45 ? 't-mid' : 't-low');
+  $('scoreReasons').innerHTML = score.items.map(it =>
     `<li class="${it.ok ? 'ok' : 'no'}"><span class="ic">${it.ok ? '✓' : '✗'}</span><span>${it.label}</span>` +
     (it.pts != null ? `<span class="pts">${it.pts}/${it.max}</span>` : '') + `</li>`).join('');
 }
 function renderBoleta(res, score) {
-  // Boleta = SOMENTE a chamada cometida do auditor (níveis travados). Sem
-  // chamada ativa, AGUARDAR — nunca o plano instantâneo do TF em tela
-  // (era ele que "mudava a entrada a todo momento" no gráfico/painel).
+  // Boleta = ordens da COLHEITADEIRA (FAÇA ISSO) quando há ciclo; sem ciclo,
+  // o estado das guardas que podem bloquear o próximo gatilho.
   const el = $('boleta');
-  const inc = state.incumbent;
-  if (!inc) {
-    const best = state.auditBest;
-    el.innerHTML = `<div class="wait-box">⏳ <b>AGUARDAR</b> — nenhuma chamada ativa neste ciclo de fechamentos.` +
-      (best ? `<div style="margin-top:6px;font-size:12px">Candidato em observação: <b>${baseAsset(best.symbol)} ${best.tf} ${best.plan.direction}</b> · score ${best.score}` +
-        (best.plan.mode === 'LIMIT' ? ` · aguardando confirmação no fechamento (${Math.min(state.auditStreak ? state.auditStreak.count : 1, CONFIRM_EPOCHS)}/${CONFIRM_EPOCHS})` : '') +
-        ` — só vira recomendação após confirmar no fechamento da vela.</div>` : '') +
-      `</div>`;
+  const cyc = activeColheitaCycle();
+  if (!cyc) {
+    const info = state.colhInfo;
+    const items = guardStatus(info);
+    el.innerHTML = `<div class="wait-box">⏳ <b>AGUARDAR EXTREMO</b> — nenhum ciclo armado.` +
+      `<div class="mono" style="font-size:11.5px;margin-top:6px">Gatilho 1h fechado: RSI ≤${COLH.RSI_LONG} + abaixo da BB inf. (LONG) · RSI ≥${COLH.RSI_SHORT} + acima da sup. (SHORT)` +
+      (info && info.rsi != null ? `<br>Último fechamento: RSI ${info.rsi.toFixed(0)} · $${fmtP(info.close)} · BB $${fmtP(info.bbLower)}–$${fmtP(info.bbUpper)}` : '') +
+      `</div><ul class="reasons" style="margin-top:8px">${items.map(it =>
+        `<li class="${it.ok ? 'ok' : 'no'}"><span class="ic">${it.ok ? '✓' : '✗'}</span><span>${it.label}</span></li>`).join('')}</ul></div>`;
     return;
   }
-  const p = { direction: inc.dir, mode: inc.mode, poi_kind: inc.poi, entry: inc.entry, sl: inc.sl,
-    tp1: inc.tp1, tp2: inc.tp2, rr: inc.rr, distPct: inc.distPct || 0, notes: inc.notes || [],
-    leverage: inc.leverage || '—' };
-  const refRes = (state.bySymbol[inc.symbol] || {})[inc.tf];
-  const price = refRes ? refRes.meta.last_close : inc.entry;
-  const dist = lvl => ((lvl - price) / price * 100);
-  const notes = (p.notes || []).map(n => `<div class="warn-note">⚠️ ${n}</div>`).join('');
-  const lvl = (label, val, color, sub) =>
-    `<div class="plan-lvl"><div class="label" style="color:${color}">${label}</div>` +
-    `<div class="value mono">$${fmtP(val)}</div><div class="sub mono">${sub}</div></div>`;
-  const modeLine = p.mode === 'NOW'
-    ? `<div class="mode-line now"><span class="mode-dot"></span><span><b>ENTRADA AGORA</b> — o preço estava dentro da zona (${p.poi_kind}) no fechamento que gerou a chamada. Entrada <b>a mercado</b> nos níveis travados abaixo.</span></div>`
-    : `<div class="mode-line limit"><span class="mode-dot"></span><span><b>ENTRADA PROGRAMADA</b> — ordem <b>limite</b> em $${fmtP(p.entry)} (estava a ${(p.distPct || 0).toFixed(2)}% no fechamento da chamada). Só executa se o preço voltar à zona; expira sozinha sem toque.</span></div>`;
   el.innerHTML =
-    `<div class="card plan-card ${p.direction === 'LONG' ? 'long' : 'short'}">
+    `<div class="card plan-card ${cyc.dir === 'LONG' ? 'long' : 'short'}">
       <div class="plan-head">
-        <span class="badge ${p.direction === 'LONG' ? 'badge-long' : 'badge-short'}">${p.direction}</span>
-        <span class="plan-meta">${inc.symbol} · ${inc.tf} · ${p.poi_kind} · chamada do auditor</span>
-        <button id="copyBtn" class="btn-mini" title="Copiar boleta como texto">⎘ Copiar</button>
+        <span class="badge ${cyc.dir === 'LONG' ? 'badge-long' : 'badge-short'}">${cyc.dir}</span>
+        <span class="plan-meta">🚜 COLHEITADEIRA · ${cyc.status === 'ARMED' ? 'FAÇA ISSO' : 'AUDITANDO'} · BTC/USDT perp 1h</span>
+        <button id="copyBtn" class="btn-mini" title="Copiar as ordens como texto">⎘ Copiar ordens</button>
       </div>
-      ${modeLine}
-      <div class="plan-grid">
-        ${lvl('Entrada', p.entry, YELLOW, (dist(p.entry) >= 0 ? '+' : '') + dist(p.entry).toFixed(2) + '%')}
-        ${lvl('Stop Loss', p.sl, RED, (dist(p.sl) >= 0 ? '+' : '') + dist(p.sl).toFixed(2) + '%')}
-        ${lvl('Take Profit 1', p.tp1, PURPLE, (dist(p.tp1) >= 0 ? '+' : '') + dist(p.tp1).toFixed(2) + '%')}
-        ${lvl('Gain (TP2)', p.tp2, GREEN, (dist(p.tp2) >= 0 ? '+' : '') + dist(p.tp2).toFixed(2) + '%')}
+      <div class="mono" style="font-size:11px;color:var(--muted);margin-bottom:4px">
+        Margem $${fmtP(cyc.marginTotal)} · isolada ${COLH.LEVERAGE}x · médio com escada cheia $${fmtP(cyc.fullAvg)} (${cyc.fullAvgPct >= 0 ? '+' : ''}${cyc.fullAvgPct.toFixed(2)}% da base) · RSI gatilho ${cyc.triggerRsi != null ? cyc.triggerRsi.toFixed(0) : '—'}
       </div>
+      ${ordersRowsHtml(cyc)}
       <div class="plan-foot">
-        <span>Risk/Reward <b class="rr mono">1:${p.rr.toFixed(2)}</b></span>
-        <span>Alavancagem sugerida <b>${p.leverage}</b></span>
-        <span>Score <b class="mono">${inc.score} · ${inc.grade}</b></span>
+        <span>Saída: toque na EMA20</span><span>Trailing ${COLH.TRAIL_ON_PCT}%→${COLH.TRAIL_OFF_PCT}%</span><span>Time stop ${COLH.TIME_STOP_H}h</span>
       </div>
-    </div>${notes}`;
+    </div>`;
 }
 function lvlMini(label, val, color) {
   return `<div class="plan-lvl"><div class="label" style="color:${color}">${label}</div>` +
     `<div class="value mono">$${fmtP(val)}</div></div>`;
 }
 function renderAuditor() {
+  // Card principal = COLHEITADEIRA: vigília de extremos, FAÇA ISSO ao armar o
+  // ciclo, e diretiva ao vivo (camada pendente / EMA20 / trailing) auditando.
   const el = $('decisionCard');
   const pill = $('auditorPill');
-  const inc = state.incumbent;
-  if (inc) {
-    if (pill) { pill.className = 'auditor-pill call'; pill.textContent = `🛡️ AUDITOR · CHAMADA ATIVA ${baseAsset(inc.symbol)} ${inc.tf}`; }
-    const resT = state.bySymbol && state.bySymbol[inc.symbol] && state.bySymbol[inc.symbol][inc.tf];
-    const priceNow = resT ? resT.meta.last_close : null;
-    const riskD = Math.abs(inc.entry - inc.sl);
-    const curR = priceNow != null && riskD ? ((inc.dir === 'LONG' ? priceNow - inc.entry : inc.entry - priceNow) / riskD) : null;
-    const since = new Date(inc.createdAt).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
-    const statusTxt = inc.filled
-      ? 'Posição em andamento — o auditor monitora TP/SL até o desfecho.'
-      : `Aguardando toque na zona · a ${priceNow != null ? (Math.abs(priceNow - inc.entry) / inc.entry * 100).toFixed(2) : '—'}% do preço atual.`;
+  const cyc = activeColheitaCycle();
+  const ref = state.bySymbol && state.bySymbol.BTCUSDT && state.bySymbol.BTCUSDT[COLH_TF];
+  const priceNow = ref ? ref.meta.last_close : (state.colhInfo ? state.colhInfo.close : null);
+  const emaNow = ref ? ref.meta.ema20 : (state.colhInfo ? state.colhInfo.ema20 : null);
+  if (cyc) {
+    const armed = cyc.status === 'ARMED';
+    if (pill) { pill.className = 'auditor-pill' + (armed ? ' call' : ''); pill.textContent = armed ? '🚜 COLHEITADEIRA · FAÇA ISSO' : `🚜 COLHEITADEIRA · CICLO ${cyc.dir} ATIVO`; }
+    const avg = cycleAvg(cyc);
+    const pnlNow = avg != null && priceNow != null ? cyclePnl(cyc, priceNow) : null;
+    const since = new Date(cyc.baseTime).toLocaleString('pt-BR', { day: '2-digit', hour: '2-digit', minute: '2-digit' });
+    const layersTxt = cyc.layers.map(l =>
+      l.cancelled ? `<span style="color:var(--muted)">${l.name}✗</span>`
+      : l.filled ? `<span style="color:var(--green)">${l.name}✓</span>`
+      : `<span style="color:var(--yellow)">${l.name}…</span>`).join(' ');
     el.innerHTML =
-      `<div class="dec-head"><div class="label">🛡️ Chamada ativa do auditor</div><span class="dec-tf mono">${baseAsset(inc.symbol)}/USDT · ${inc.tf}</span></div>
+      `<div class="dec-head"><div class="label">🚜 ${armed ? 'Sinal de extremo — FAÇA ISSO' : 'Ciclo em auditoria'}</div><span class="dec-tf mono">BTC/USDT perp · 1h</span></div>
        <div class="dec-main">
-         <span class="badge ${inc.dir === 'LONG' ? 'badge-long' : 'badge-short'}">${inc.dir}</span>
-         <span class="dec-mode ${inc.mode === 'NOW' ? 'now' : 'limit'}">${inc.mode === 'NOW' ? '⚡ AGORA' : '🎯 PROGRAMADA · limite'}</span>
-         <span class="muted" style="font-size:11.5px">desde ${since} · score ${inc.score} (${inc.grade})${inc.filled ? ' · <b style="color:var(--green)">preenchida</b>' : ''}</span>
+         <span class="badge ${cyc.dir === 'LONG' ? 'badge-long' : 'badge-short'}">${cyc.dir}</span>
+         <span class="dec-mode ${armed ? 'limit' : 'now'}">${armed ? '🎯 ARMAR ORDENS' : '🛰️ AUDITANDO'}</span>
+         <span class="muted" style="font-size:11.5px">gatilho ${since} · RSI ${cyc.triggerRsi != null ? cyc.triggerRsi.toFixed(0) : '—'} · margem $${fmtP(cyc.marginTotal)} (escada cheia: médio ${cyc.fullAvgPct >= 0 ? '+' : ''}${cyc.fullAvgPct.toFixed(2)}%)</span>
        </div>
        <div class="dec-grid">
-         ${lvlMini('Entrada', inc.entry, YELLOW)}${lvlMini('Stop Loss', inc.sl, RED)}${lvlMini('TP1', inc.tp1, PURPLE)}${lvlMini('Gain (TP2)', inc.tp2, GREEN)}
+         ${lvlMini('Base', cyc.base, YELLOW)}${lvlMini('Médio (preenchido)', avg != null ? avg : '—', '#4db3ff')}${lvlMini('Alvo EMA20', emaNow != null ? emaNow : '—', GREEN)}${lvlMini('Disjuntor', cyc.sl, RED)}
        </div>
-       <div class="dec-live">${statusTxt}${curR != null ? ` Agora: <b class="mono" style="color:${curR >= 0 ? 'var(--green)' : 'var(--red)'}">${curR >= 0 ? '+' : ''}${curR.toFixed(2)}R</b>.` : ''}
-       <br>🔒 Níveis travados no fechamento que gerou a chamada. Só mudam por decisão em <b>fechamento de vela</b>, invalidação estrutural ou desfecho — oscilações tick a tick nunca trocam esta recomendação.</div>
+       <div class="dec-live">Camadas: <b class="mono">${layersTxt}</b>${pnlNow != null ? ` · PnL est. agora <b class="mono" style="color:${pnlNow >= 0 ? 'var(--green)' : 'var(--red)'}">${pnlNow >= 0 ? '+' : ''}$${fmtP(pnlNow)}</b>` : ''}<br>➡️ ${nextDirective(cyc, priceNow, emaNow)}</div>
        <div class="dec-actions">
-         <button class="btn-mini" data-action="goto" data-symbol="${inc.symbol}" data-tf="${inc.tf}">📊 Ver no gráfico</button>
-         <button class="btn-mini" data-action="copy">⎘ Copiar boleta</button>
+         ${armed ? `<button class="btn-mini" data-action="confirm">✓ Ordens posicionadas</button><button class="btn-mini" data-action="discard">✕ Descartar</button>` : ''}
+         <button class="btn-mini" data-action="goto" data-symbol="BTCUSDT" data-tf="1h">📊 Ver escada no 1h</button>
+         <button class="btn-mini" data-action="copy">⎘ Copiar ordens</button>
        </div>`;
     return;
   }
-  if (pill) { pill.className = 'auditor-pill'; pill.textContent = '🛡️ AUDITOR · EM VIGÍLIA'; }
-  const best = state.auditBest, near = state.auditNearest;
-  const bestTxt = best ? `${baseAsset(best.symbol)} ${best.tf} ${best.plan.direction} · score ${best.score}` : '—';
+  if (pill) { pill.className = 'auditor-pill'; pill.textContent = '🚜 COLHEITADEIRA · EM VIGÍLIA'; }
+  const info = state.colhInfo;
+  const ratio = colheitaRatio();
   el.innerHTML =
-    `<div class="label" style="margin-bottom:8px">🎯 Próximo trade · auditor em vigília</div>
-     <div class="dec-wait">⏳ <b>AGUARDANDO O MELHOR CENÁRIO</b> — varrendo o BTC/USDT nos timeframes 15m–4h a cada ciclo.
-     ${near ? `<div class="dec-near">⚠ Cena mais próxima: <b>${baseAsset(near.symbol)} ${near.tf}</b> · ${near.kind} a ${near.distPct.toFixed(2)}% do preço (ainda não é chamada válida).</div>` : ''}
-     <div class="dec-sub">Candidato em observação (só muda no <b>fechamento das velas</b>): <b>${bestTxt}</b>${best ? ` (mínimo para virar chamada: <b>${MIN_SCORE}</b>${best.plan && best.plan.mode === 'LIMIT' ? ` + confirmação em ${CONFIRM_EPOCHS} fechamentos` : ''})` : ''}. Nenhuma ação necessária — o auditor decide, plota no gráfico e avisa sozinho.</div></div>`;
+    `<div class="label" style="margin-bottom:8px">🚜 COLHEITADEIRA · auditor em vigília (BTC perp 1h)</div>
+     <div class="dec-wait">⏳ <b>AGUARDANDO EXTREMO</b> — compra o pânico / vende a euforia, só no <b>fechamento</b> de candle 1h.
+     ${info && info.rsi != null ? `<div class="dec-near mono">Último fechamento: RSI ${info.rsi.toFixed(0)} · fech. $${fmtP(info.close)} · BB $${fmtP(info.bbLower)}–$${fmtP(info.bbUpper)} · EMA20 $${fmtP(info.ema20)}${info.blocked ? ` · <b style="color:var(--yellow)">gatilho bloqueado: ${info.blocked}</b>` : ''}</div>` : ''}
+     <div class="dec-sub">Métrica-mestra: colheitas : disjuntores = <b>${ratio.col} : ${ratio.dis}</b> (razão ${ratio.ratio} — a tese vive acima de 4:1). Quando disparar, o app mostra o <b>FAÇA ISSO</b> com preço e quantidade de cada camada; você posiciona uma vez e o auditor acompanha tudo.</div></div>`;
 }
 function renderMulti(res, multi) {
   const rows = [{ tf: state.tf, trend: res.trend, current: true }].concat(multi || []);
@@ -616,25 +874,34 @@ function renderStruct(res) {
 function renderRisk(res) {
   const bal = parseFloat($('balance').value) || 0;
   const rp = parseFloat($('riskPct').value) || 0;
-  $('rkSizeLabel').textContent = `Tamanho (${baseAsset(state.symbol)})`;
+  $('rkSizeLabel').textContent = 'Tamanho (BTC)';
   if (!res) return;
-  let entry, sl, dir, sim = false;
-  if (state.incumbent) {
-    entry = state.incumbent.entry; sl = state.incumbent.sl; dir = state.incumbent.dir;
-    $('rkSizeLabel').textContent = `Tamanho (${baseAsset(state.incumbent.symbol)})`;
-  } else {
-    // Sem chamada: SIMULAÇÃO declarada no preço atual do gráfico em tela
-    // (nunca apresentada como recomendação do auditor).
-    entry = res.meta.last_close;
-    dir = res.trend === 'BAIXA' ? 'SHORT' : 'LONG';
-    const atr = res.meta.atr || entry * 0.005;
-    sl = dir === 'LONG' ? entry - 1.5 * atr : entry + 1.5 * atr;
-    sim = true;
+  const cyc = activeColheitaCycle();
+  const avg = cyc ? cycleAvg(cyc) : null;
+  if (cyc && avg != null) {
+    const ref = state.bySymbol && state.bySymbol.BTCUSDT && state.bySymbol.BTCUSDT[COLH_TF];
+    const price = ref ? ref.meta.last_close : avg;
+    const pnlSL = cyclePnl(cyc, cyc.sl);
+    const pnlNow = cyclePnl(cyc, price);
+    $('riskNote').textContent = `Ciclo ${cyc.dir}: ${cycleFilledCount(cyc)}/4 camadas preenchidas · médio $${fmtP(avg)} · PnL est. agora ${pnlNow >= 0 ? '+' : ''}$${fmtP(pnlNow)}.`;
+    $('rkRisk').textContent = '$' + fmtP(Math.abs(pnlSL)) + ' no disjuntor';
+    $('rkSize').textContent = cycleFilledQty(cyc).toFixed(3) + ' BTC';
+    $('rkNotional').textContent = fmtUsd(cycleFilledNotional(cyc));
+    $('rkLev').textContent = COLH.LEVERAGE + 'x isolada';
+    $('rkMargin').textContent = fmtUsd(cycleFilledMargin(cyc));
+    $('rkLiq').textContent = '$' + fmtP(cyc.sl);
+    return;
   }
+  // Sem ciclo preenchido: simulação declarada no preço atual do gráfico.
+  let entry, sl, dir;
+  entry = res.meta.last_close;
+  dir = res.trend === 'BAIXA' ? 'SHORT' : 'LONG';
+  const atr = res.meta.atr || entry * 0.005;
+  sl = dir === 'LONG' ? entry - 1.5 * atr : entry + 1.5 * atr;
   const rc = riskCalculator(bal, rp, entry, sl, dir);
-  $('riskNote').textContent = sim
-    ? 'Simulação (sem chamada ativa): entrada no preço atual, SL = 1,5× ATR.'
-    : 'Aplicado à chamada ativa do auditor.';
+  $('riskNote').textContent = cyc
+    ? 'Ciclo armado aguardando preenchimento — simulação no preço atual do gráfico.'
+    : 'Simulação (sem ciclo da Colheitadeira): entrada no preço atual, SL = 1,5× ATR.';
   $('rkRisk').textContent = fmtUsd(rc.riskUsdt);
   $('rkSize').textContent = rc.size ? rc.size.toLocaleString('en-US', { maximumFractionDigits: 6 }) : '—';
   $('rkNotional').textContent = fmtUsd(rc.notional);
@@ -723,34 +990,43 @@ function commitCall(cand) {
   return e;
 }
 function renderJournal() {
-  const j = loadJournal();
-  const filledOutcomes = j.filter(e => ['TP1', 'TP2', 'SL'].includes(e.status));
-  const wins = filledOutcomes.filter(e => e.achievedR != null && e.achievedR > 0).length;
-  const wr = filledOutcomes.length ? Math.round(wins / filledOutcomes.length * 100) : null;
-  const avgR = filledOutcomes.length ? filledOutcomes.reduce((a, e) => a + (e.achievedR || 0), 0) / filledOutcomes.length : null;
-  const open = j.filter(e => e.status === 'ACTIVE').length;
-  const unfilled = j.filter(e => ['MISSED', 'EXPIRED', 'INVALIDATED', 'REPLACED'].includes(e.status)).length;
+  // Diário = ciclos da COLHEITADEIRA (colheitas, disjuntores e a razão-mestra).
+  const c = loadColheita();
+  const j = c.cycles;
+  const ratio = colheitaRatio();
+  const totalPnl = j.reduce((a, x) => a + (x.pnlUsdt || 0), 0);
+  const open = j.filter(e => e.status === 'ARMED' || e.status === 'ACTIVE').length;
   $('jrStats').innerHTML =
-    `<span class="chip">Chamadas <b>${j.length}</b></span>` +
-    `<span class="chip">Ativa <b>${open}</b></span>` +
-    `<span class="chip">Win rate* <b class="${wr == null ? '' : wr >= 50 ? 'pos' : 'neg'}">${wr == null ? '—' : wr + '%'}</b></span>` +
-    `<span class="chip">R médio* <b class="${avgR == null ? '' : avgR > 0 ? 'pos' : 'neg'}">${avgR == null ? '—' : (avgR > 0 ? '+' : '') + avgR.toFixed(2)}</b></span>` +
-    (unfilled ? `<span class="chip">Não preenchidas <b>${unfilled}</b></span>` : '');
+    `<span class="chip">Ciclos <b>${j.length}</b></span>` +
+    `<span class="chip">Abertos <b>${open}</b></span>` +
+    `<span class="chip">Colheitas <b>${ratio.col}</b></span>` +
+    `<span class="chip">Disjuntores <b>${ratio.dis}</b></span>` +
+    `<span class="chip" title="A tese vive acima de 4 colheitas por disjuntor">Razão <b class="${ratio.dis && ratio.col / ratio.dis >= 4 ? 'pos' : ''}">${ratio.col} : ${ratio.dis} (${ratio.ratio})</b></span>` +
+    `<span class="chip">PnL total est. <b class="${totalPnl > 0 ? 'pos' : totalPnl < 0 ? 'neg' : ''}">${totalPnl >= 0 ? '+' : ''}$${fmtP(totalPnl)}</b></span>`;
   if (!j.length) {
-    $('jrList').innerHTML = '<div class="muted">Nenhuma chamada registrada ainda. Quando o auditor falar, a chamada entra aqui e é acompanhada até o desfecho.</div>';
+    $('jrList').innerHTML = '<div class="muted">Nenhum ciclo ainda. Quando um fechamento 1h disparar o gatilho duplo (RSI extremo + fora da banda), o ciclo entra aqui automaticamente.</div>';
     return;
   }
-  const pill = e => e.status === 'ACTIVE'
-    ? (e.tp1Hit ? '<span class="st-pill st-TP1">TP1 ✓</span>' : '<span class="st-pill st-ACTIVE">ATIVA</span>')
-    : `<span class="st-pill st-${e.status}">${e.status}</span>`;
-  const rTxt = e => e.achievedR == null ? `<span class="jr-r zero">há ${ago(e.createdAt)}</span>`
-    : `<span class="jr-r ${e.achievedR > 0 ? 'pos' : e.achievedR < 0 ? 'neg' : 'zero'}">${e.achievedR >= 0 ? '+' : ''}${e.achievedR.toFixed(2)}R</span>`;
+  const pill = e => e.status === 'ARMED'
+    ? '<span class="st-pill st-ARMED">ARMADO</span>'
+    : e.status === 'ACTIVE'
+    ? '<span class="st-pill st-ACTIVE">AUDITANDO</span>'
+    : `<span class="st-pill st-${e.outcome || 'CLOSED'}">${e.outcome || 'ENCERRADO'}</span>`;
+  const rTxt = e => e.pnlUsdt == null
+    ? `<span class="jr-r zero">há ${ago(e.createdAt)}</span>`
+    : `<span class="jr-r ${e.pnlUsdt > 0 ? 'pos' : e.pnlUsdt < 0 ? 'neg' : 'zero'}">${e.pnlUsdt >= 0 ? '+' : ''}$${fmtP(e.pnlUsdt)}</span>`;
+  const avgTxt = e => {
+    const f = e.layers.filter(l => l.filled);
+    if (!f.length) return 'sem fill';
+    const q = f.reduce((a2, l) => a2 + l.qty, 0);
+    return '$' + fmtP(f.reduce((a2, l) => a2 + l.fillPrice * l.qty, 0) / q);
+  };
   $('jrList').innerHTML = j.slice(-8).reverse().map(e =>
-    `<div class="row-item"><span class="badge ${e.dir === 'LONG' ? 'badge-long' : 'badge-short'}" style="font-size:10.5px;padding:3px 8px">${e.dir === 'LONG' ? 'LONG' : 'SHORT'}</span>` +
-    `<span class="grow"><span class="main mono" style="font-size:12px">${baseAsset(e.symbol)} · ${e.tf}</span>` +
-    `<div class="sub mono">E $${fmtP(e.entry)} → $${fmtP(e.tp2)} · score ${e.score} (${e.grade}) · ${e.mode === 'NOW' ? 'AGORA' : 'LIMITE'}</div></span>` +
+    `<div class="row-item"><span class="badge ${e.dir === 'LONG' ? 'badge-long' : 'badge-short'}" style="font-size:10.5px;padding:3px 8px">${e.dir}</span>` +
+    `<span class="grow"><span class="main mono" style="font-size:12px">BTC · 1h · base $${fmtP(e.base)}</span>` +
+    `<div class="sub mono">Médio ${avgTxt(e)} · ${e.layers.filter(l => l.filled).length}/4 camadas · margem $${fmtP(e.marginTotal)} · RSI ${e.triggerRsi != null ? e.triggerRsi.toFixed(0) : '—'}</div></span>` +
     `${rTxt(e)}${pill(e)}</div>`).join('') +
-    `<div class="muted" style="font-size:10.5px;margin-top:6px">* Win rate e R médio calculados apenas sobre chamadas preenchidas (TP1/TP2/SL).</div>`;
+    `<div class="muted" style="font-size:10.5px;margin-top:6px">* PnL estimado (preço de saída × camadas preenchidas, custo de ${COLH.COST_PCT}% do nocional embutido; sem funding/slippage). A métrica que julga a estratégia é a razão colheitas:disjuntores.</div>`;
 }
 
 /* ---------------- AUDITOR: máquina de estados anti flip-flop ---------------- */
@@ -977,7 +1253,7 @@ async function load() {
     if (!res) throw new Error('sem dados para ' + state.symbol + ' ' + state.tf + ' (tente novamente)');
 
     state.bySymbol = bySymbol;
-    auditCycle(bySymbol, closedBySymbol, epochs); // decide/mantém a chamada ANTES de renderizar
+    colheitaCycle(bySymbol, closedBySymbol, epochs, ticker ? ticker.lastPrice : null); // gatilho/auditoria ANTES de renderizar
 
     const higherFor = tf => LADDER.slice(LADDER.indexOf(tf) + 1)
       .map(t => byTf[t]).filter(Boolean)
@@ -987,7 +1263,7 @@ async function load() {
 
     state.candles = res.candles; state.results = byTf; state.result = res;
     state.multi = multi; state.ticker = ticker; state.lastScore = score;
-    state.decision = state.auditBest ? { chosen: state.auditBest } : null;
+    state.decision = null; // recomendação é da Colheitadeira (ver renderAuditor)
 
     renderTicker(ticker);
     renderTiles(res);
@@ -1000,10 +1276,11 @@ async function load() {
     updateChart(res);
     renderJournal();
 
-    const inc = state.incumbent;
-    setStatus(inc
-      ? `🛡️ Chamada ativa: ${inc.symbol} ${inc.tf} ${inc.dir} (score ${inc.score}) · níveis travados no fechamento · atualizado às ${new Date().toLocaleTimeString('pt-BR')}`
-      : `🛡️ Em vigília — decisões só no fechamento das velas${state.auditBest ? ` · candidato em observação score ${state.auditBest.score}` : ''} · atualizado às ${new Date().toLocaleTimeString('pt-BR')}`);
+    const cycNow = activeColheitaCycle();
+    const infoNow = state.colhInfo;
+    setStatus(cycNow
+      ? `🚜 Colheitadeira: ciclo ${cycNow.dir} ${cycNow.status === 'ARMED' ? 'armado — FAÇA ISSO' : 'em auditoria'} · atualizado às ${new Date().toLocaleTimeString('pt-BR')}`
+      : `🚜 Colheitadeira em vigília${infoNow && infoNow.rsi != null ? ` · RSI 1h ${infoNow.rsi.toFixed(0)}` : ''} · decisões no fechamento do candle 1h · atualizado às ${new Date().toLocaleTimeString('pt-BR')}`);
     setConn(true);
   } catch (e) {
     setStatus('Falha ao obter dados da Binance: ' + e.message, true);
@@ -1062,11 +1339,10 @@ function copyText(txt) {
   }
 }
 function copyPlan() {
-  // Copia SOMENTE a chamada cometida do auditor (nunca o plano instantâneo
-  // do TF em tela, que oscila a cada tick).
-  const inc = state.incumbent;
-  if (!inc) { toast('Sem chamada ativa', 'O auditor está em vigília — nenhuma recomendação para copiar.', 'info'); return; }
-  copyText(planToText(inc.symbol, inc.tf, incumbentAsPlan(inc), inc));
+  // Copia as ORDENS do ciclo da Colheitadeira (preço/quantidade exatos).
+  const cyc = activeColheitaCycle();
+  if (!cyc) { toast('Sem ciclo ativo', 'A Colheitadeira está em vigília — nenhuma ordem para copiar.', 'info'); return; }
+  copyText(ordersText(cyc));
 }
 function incumbentAsPlan(e) {
   return {
@@ -1137,7 +1413,7 @@ if (typeof window !== 'undefined') window.addEventListener('DOMContentLoaded', (
 
   if (prefs.balance != null) $('balance').value = prefs.balance;
   if (prefs.riskPct != null) $('riskPct').value = prefs.riskPct;
-  const ovMap = { ovOB: 'ob', ovFVG: 'fvg', ovLiq: 'liq', ovBOS: 'bos', ovEMA: 'ema', ovVWAP: 'vwap' };
+  const ovMap = { ovOB: 'ob', ovFVG: 'fvg', ovLiq: 'liq', ovBOS: 'bos', ovEMA: 'ema', ovVWAP: 'vwap', ovBB: 'bb', ovEMA20: 'ema20' };
   Object.entries(ovMap).forEach(([id, key]) => { $(id).checked = !!state.overlays[key]; });
   document.querySelectorAll('.tf-btn').forEach(b =>
     b.classList.toggle('active', b.dataset.tf === state.tf));
@@ -1160,31 +1436,40 @@ if (typeof window !== 'undefined') window.addEventListener('DOMContentLoaded', (
         try { await Notification.requestPermission(); } catch (e) {}
       }
       beep();
-      toast('Alertas ativados', 'Você será avisado (toast + notificação + som) quando o auditor fizer uma chamada ou ela tiver desfecho.', 'ok');
+      toast('Alertas ativados', 'Você será avisado (toast + notificação + som) quando a Colheitadeira armar um ciclo, preencher camadas ou encerrar (colheita/disjuntor).', 'ok');
     } else {
       toast('Alertas desativados', 'Notificações sonoras desligadas.', 'info');
     }
   });
   $('refreshBtn').addEventListener('click', () => load());
+  $('cycleMargin').value = state.cycleMargin;
+  $('cycleMargin').addEventListener('input', e => {
+    const v = parseFloat(e.target.value);
+    if (v > 0) { state.cycleMargin = v; savePrefs(); }
+    if (state.result) { renderAuditor(); renderBoleta(state.result, state.lastScore); }
+  });
   $('balance').addEventListener('input', () => { renderRisk(state.result); savePrefs(); });
   $('riskPct').addEventListener('input', () => { renderRisk(state.result); savePrefs(); });
   $('jrClear').addEventListener('click', () => {
     saveJournal([]);
     saveStreak(null);
-    state.incumbent = null;
+    state.colh = { cycles: [], guards: freshColhGuards() };
+    state.colhInfo = null;
+    saveColheita();
     renderJournal();
     renderAuditor();
-    toast('Diário limpo', 'O histórico de chamadas foi apagado deste navegador.', 'info');
+    renderBoleta(state.result, state.lastScore);
+    updateChart(state.result);
+    toast('Diário limpo', 'O histórico de ciclos da Colheitadeira foi apagado deste navegador.', 'info');
   });
   $('boleta').addEventListener('click', e => { if (e.target.id === 'copyBtn') copyPlan(); });
   $('decisionCard').addEventListener('click', e => {
     const btn = e.target.closest && e.target.closest('[data-action]');
     if (!btn) return;
     if (btn.dataset.action === 'goto') gotoCall(btn.dataset.symbol, btn.dataset.tf);
-    if (btn.dataset.action === 'copy') {
-      const inc = state.incumbent;
-      if (inc) copyText(planToText(inc.symbol, inc.tf, incumbentAsPlan(inc), inc));
-    }
+    if (btn.dataset.action === 'copy') copyPlan();
+    if (btn.dataset.action === 'confirm') confirmColheita();
+    if (btn.dataset.action === 'discard') discardColheita();
   });
   $('expandBtn').addEventListener('click', toggleExpand);
   $('chart').addEventListener('dblclick', toggleExpand);
@@ -1219,6 +1504,8 @@ if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
     evaluateEntry, incumbentStatus, rankCmp, eligibleCall, auditCycle, commitCall,
     zoneKeyOf, incZoneKey, limitTtl, loadStreak, saveStreak,
+    loadColheita, saveColheita, activeColheitaCycle, colheitaCycle, confirmColheita, discardColheita,
+    cycleAvg, cyclePnl, cycleFilledCount, nextDirective, ordersText, guardStatus, colheitaRatio, freshColhGuards,
     MIN_SCORE, UPGRADE_MARGIN, CONFIRM_EPOCHS, LIMIT_TTL, AUDIT_TFS, loadJournal, saveJournal, state,
   };
 }

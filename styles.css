@@ -287,6 +287,29 @@ body.chart-focus #chart { height: calc(100vh - 310px); min-height: 420px; }
 .dec-live { margin-top: 11px; font-size: 12px; color: var(--muted); line-height: 1.65; }
 .dec-live b { color: var(--text); }
 
+.cycle-input {
+  display: flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 600; color: var(--muted);
+  border: 1px solid var(--border); border-radius: 9px; padding: 6px 10px; background: var(--panel2);
+}
+.cycle-input input {
+  width: 64px; background: transparent; border: none; color: var(--text);
+  font-family: 'JetBrains Mono', monospace; font-size: 12.5px; font-weight: 700; text-align: right;
+}
+.cycle-input input:focus { outline: none; }
+.ord-row {
+  display: flex; justify-content: space-between; align-items: baseline; gap: 8px;
+  padding: 6px 0; border-bottom: 1px dashed rgba(148,163,184,.12); font-size: 12px;
+}
+.ord-row:last-child { border-bottom: none; }
+.ord-row .ord-name { font-weight: 800; }
+.ord-row .ord-state { font-size: 10.5px; font-weight: 700; }
+.st-COLHEITA { background: rgba(14,203,129,.16); color: var(--green); }
+.st-TRAILING { background: rgba(14,203,129,.10); color: var(--green); }
+.st-DISJUNTOR { background: rgba(246,70,93,.16); color: var(--red); }
+.st-TEMPO { background: rgba(240,185,11,.14); color: var(--yellow); }
+.st-ARMED { background: rgba(240,185,11,.16); color: var(--yellow); }
+.st-CANCELLED { background: rgba(132,142,156,.15); color: var(--muted); }
+
 .footer { color: var(--muted2); font-size: 11.5px; text-align: center; margin-top: 18px; padding-top: 13px; border-top: 1px solid var(--border-soft); line-height: 1.6; }
 
 /* ---------- Scrollbar ---------- */
