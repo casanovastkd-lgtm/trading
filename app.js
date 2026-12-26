@@ -14,14 +14,16 @@ const LADDER = ['1m', '5m', '15m', '30m', '1h', '4h', '1d'];
 const AUDIT_TFS = ['15m', '30m', '1h', '4h'];
 const AUDIT_BASE = ['BTCUSDT', 'ETHUSDT', 'SOLUSDT'];
 const MIN_SCORE = 60;        // qualidade mínima para virar chamada
+const SWING = 5;             // calibração interna do auditor (sensibilidade SMC) — NÃO é parâmetro do usuário
+const VIGIL_SEC = 20;        // cadência fixa de vigília do auditor (segundos) — sempre ligado
 const UPGRADE_MARGIN = 15;   // vantagem mínima para substituir chamada não preenchida
 const YELLOW = '#F0B90B', GREEN = '#0ecb81', RED = '#f6465d', PURPLE = '#b18cff';
 const PREF_KEY = 'biv_prefs_v1', JR_KEY = 'biv_journal_v1';
 
 const state = {
-  symbol: 'BTCUSDT', tf: '15m', swing: 5, limit: 300,
+  symbol: 'BTCUSDT', tf: '15m', swing: SWING, limit: 300,
   overlays: { ob: true, fvg: true, liq: true, bos: true, ema: true, vwap: true },
-  alertsOn: false, autoSec: 20, loading: false,
+  alertsOn: false, autoSec: VIGIL_SEC, loading: false,
   candles: [], result: null, results: {}, bySymbol: {}, multi: [], ticker: null, lastScore: null,
   decision: null, incumbent: null, auditBest: null, auditCands: [], auditNearest: null,
   lastNotifyAt: 0,
@@ -98,8 +100,8 @@ function ago(ts) {
 function savePrefs() {
   try {
     localStorage.setItem(PREF_KEY, JSON.stringify({
-      symbol: state.symbol, tf: state.tf, swing: state.swing,
-      overlays: state.overlays, autoSec: state.autoSec,
+      symbol: state.symbol, tf: state.tf,
+      overlays: state.overlays,
       balance: $('balance') ? $('balance').value : 1000,
       riskPct: $('riskPct') ? $('riskPct').value : 1,
     }));
@@ -111,8 +113,7 @@ function loadPrefs() {
   if (p.overlays) Object.assign(state.overlays, p.overlays);
   if (p.symbol) state.symbol = p.symbol;
   if (p.tf && TFS.includes(p.tf)) state.tf = p.tf;
-  if (p.swing) state.swing = +p.swing;
-  if (p.autoSec != null) state.autoSec = +p.autoSec;
+  // swing/vigília são internos do auditor (SWING/VIGIL_SEC): preferências antigas são ignoradas.
   state._prefs = p;
 }
 
@@ -971,9 +972,6 @@ if (typeof window !== 'undefined') window.addEventListener('DOMContentLoaded', (
   const prefs = state._prefs || {};
 
   $('symbolSel').value = state.symbol;
-  $('swingRange').value = state.swing;
-  $('swingVal').textContent = state.swing;
-  $('autoSel').value = String(state.autoSec);
   if (prefs.balance != null) $('balance').value = prefs.balance;
   if (prefs.riskPct != null) $('riskPct').value = prefs.riskPct;
   const ovMap = { ovOB: 'ob', ovFVG: 'fvg', ovLiq: 'liq', ovBOS: 'bos', ovEMA: 'ema', ovVWAP: 'vwap' };
@@ -997,16 +995,6 @@ if (typeof window !== 'undefined') window.addEventListener('DOMContentLoaded', (
       savePrefs();
       if (state.result) updateChart(state.result);
     });
-  });
-  $('swingRange').addEventListener('input', e => {
-    state.swing = +e.target.value;
-    $('swingVal').textContent = e.target.value;
-  });
-  $('swingRange').addEventListener('change', () => { savePrefs(); load(); });
-  $('autoSel').addEventListener('change', e => {
-    state.autoSec = +e.target.value;
-    savePrefs();
-    restartAuto();
   });
   $('alertsBtn').addEventListener('click', async () => {
     state.alertsOn = !state.alertsOn;
