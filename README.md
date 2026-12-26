@@ -1,96 +1,84 @@
 # 📈 BTC Institutional Vision (Web, sem IA)
 
-App web em **Python + Streamlit** que analisa o par **BTC/USDT (Binance)** usando
-**Smart Money Concepts (SMC) puro em código** — sem nenhum modelo de linguagem.
-Ele baixa as velas reais via `ccxt`, calcula indicadores clássicos e estrutura
-de mercado (Order Blocks, FVG, Liquidez, BOS/CHoCH) e devolve uma **boleta estilo
-Binance Futures** com filtro de qualidade obrigatório (RR ≥ 1:2).
+App web de análise de **BTC/USDT (Binance)** usando **Smart Money Concepts (SMC)
+puro em código** — sem nenhum modelo de linguagem, sem chave de API e sem custo.
 
-> Custo: **$0**. Deploy gratuito no Streamlit Community Cloud. Nenhuma chave de API.
+🌐 **Como roda:** site **estático** no GitHub Pages (igual ao `BTC-ACUMULA`). O
+navegador busca as velas reais diretamente da Binance pública
+(`GET /api/v3/klines`, com CORS liberado) — **não há backend**, então o site
+mostra dados reais assim que você o abre, em qualquer dispositivo.
 
----
-
-## ✨ Melhorias em relação ao blueprint original
-
-| Item | Blueprint | Esta versão |
-|---|---|---|
-| Cálculo de RSI/EMA/ATR | dependia de `pandas-ta` (frágil) | **cálculo nativo** com `pandas`/`numpy` (zero dependência problemática) |
-| Import da lib SMC | `import smartmoneyconcepts as smc` (quebra) | **`from smartmoneyconcepts import smc`** (corrigido) |
-| Alvo (TP2) | fixo em 2R (RR sempre 2) | **alvo institucional na próxima liquidez/estrutura**, com piso de 2R → RR real e significativo |
-| POI | primeiro OB/FVG qualquer | **Order Block/FVG ativo, não mitigado e próximo ao preço** (relevância) |
-| Confluência | apenas textual | **BOS/CHoCH recente na direção do trade** como gate real |
-| Interface | básica | **tema escuro Binance**, candlestick + EMA50 + OB/FVG/Liquidez plotados, RSI embaixo |
-| Resiliência | — | tratamento de erro de rede, cache de 60s no fetch, aviso "AGUARDAR" explícito |
+> ⚠️ Conteúdo educacional. Trading de cripto envolve risco de perda. Isto não é
+> recomendação financeira e o app nunca executa ordens.
 
 ---
 
-## 🧱 Stack
+## ✨ O que ele faz
 
-- **Streamlit** — interface web (deploy gratuito)
-- **ccxt** — OHLCV público do BTC/USDT (sem chaves)
-- **smartmoneyconcepts** — Swing Highs/Lows, Order Blocks, FVG, Liquidity, BOS/CHoCH
-- **pandas / numpy / plotly** — indicadores e gráficos (RSI, EMA50, ATR nativos)
+- **Estrutura de mercado:** Swing Highs/Lows, BOS/CHoCH, Order Blocks, FVG e
+  Liquidez (sweeps) — implementados em JavaScript puro (`engine.js`).
+- **Indicadores clássicos:** RSI(14), EMA50 e ATR(14) nativos (sem dependências).
+- **Detecção de tendência** (ALTA / BAIXA / RANGE) e do **POI** (Order Block ou
+  FVG ativo, não mitigado e próximo ao preço, na direção da tendência).
+- **Boleta estilo Binance Futures:** entrada limite no POI, stop loss estrutural,
+  TP1 parcial e **TP2 no alvo institucional** (próxima liquidez/estrutura), com
+  **filtro obrigatório de Risk/Reward ≥ 1:2**.
+- **Calculadora de risco:** risco em USDT, tamanho em BTC, notional e alavancagem
+  a partir da sua banca e % de risco por trade.
+- Sem setup válido → exibe **AGUARDAR** (sem forçar trade).
+- Gráfico candlestick com EMA50, zonas de OB/FVG, linhas de liquidez, RSI embaixo
+  e marcação de Entrada/SL/TP1/TP2 quando há plano válido.
+
+## 🚀 Deploy (GitHub Pages — grátis, 1 clique)
+
+O workflow `.github/workflows/deploy.yml` publica automaticamente a cada push
+para `main` (e para esta branch). Só falta **ativar uma vez** no repositório:
+
+1. No GitHub, abra **Settings → Pages** do repositório.
+2. Em **Build and deployment → Source**, escolha **GitHub Actions**.
+3. Pronto — o workflow roda e o site fica em:
+   **`https://casanovastkd-lgtm.github.io/trading/`**
+
+> Observação: a ativação do Pages exige permissão de administrador do repo, por
+> isso é um clique manual seu (não foi possível fazer pela API deste ambiente).
+
+## 💻 Rodar localmente
+
+Qualquer servidor estático serve, por exemplo:
+
+```bash
+python3 -m http.server 8000
+# abra http://localhost:8000 no navegador
+```
 
 ## 📂 Estrutura
 
 ```
 trading/
-├── app.py              # Interface Streamlit (tema escuro Binance)
-├── analysis_engine.py  # Coleta de dados + SMC + indicadores + geração do plano
-├── requirements.txt    # Dependências pinadas
-├── .streamlit/
-│   └── config.toml     # Tema escuro
-└── README.md
+├── index.html          # Página (tema escuro Binance)
+├── styles.css          # Estilos
+├── engine.js           # SMC + RSI/EMA/ATR + tendência/POI/plano (roda no navegador)
+├── app.js              # Interface: gráfico Plotly, boleta e calculadora de risco
+├── .github/workflows/
+│   └── deploy.yml      # Publica no GitHub Pages a cada push
+├── analysis_engine.py  # (alternativa) mesma lógica em Python…
+└── app.py              # …e a UI Streamlit correspondente, mantidas como referência
 ```
 
----
+## 🧠 Melhorias em relação ao blueprint original
 
-## 🚀 Como rodar localmente
+| Item | Blueprint | Esta versão |
+|---|---|---|
+| Dependências de indicadores | `pandas-ta` (frágil) | **RSI/EMA/ATR nativos** em JS e em Python |
+| Import da lib SMC (Python) | `import smartmoneyconcepts as smc` (quebra) | **`from smartmoneyconcepts import smc`** (corrigido) |
+| Alvo (TP2) | fixo em 2R (RR sempre 2) | **alvo institucional** na próxima liquidez/estrutura, com piso de 2R |
+| POI | primeiro OB/FVG qualquer | **ativo, não mitigado e próximo ao preço** (relevância) |
+| Confluência | apenas textual | **BOS/CHoCH recente na direção do trade** como gate real |
+| Arquitetura | backend Streamlit | **site estático no GitHub Pages**, dados direto da Binance no navegador |
+
+## 🔧 Testar a engine (Node)
 
 ```bash
-python -m venv .venv
-source .venv/bin/activate        # Windows: .venv\Scripts\activate
-pip install -r requirements.txt
-streamlit run app.py
+node --check engine.js && node --check app.js
+node -e "const {analyze}=require('./engine.js'); console.log('ok')"
 ```
-
-Abra http://localhost:8501. Escolha o timeframe, ajuste o risco e clique em
-**Analisar BTC/USDT**.
-
-> Observação: o app precisa de acesso à internet para buscar as velas na Binance.
-
----
-
-## ☁️ Deploy (Streamlit Community Cloud — gratuito)
-
-1. Faça push deste repositório para o GitHub.
-2. Acesse **https://share.streamlit.io** → **New app**.
-3. Selecione o repo `casanovastkd-lgtm/trading` e a branch deste app.
-4. **Main file path:** `app.py`.
-5. Nenhuma chave/secret necessária (`ccxt` é público).
-6. Publica em `https://<seu-app>.streamlit.app`.
-
----
-
-## 🧠 Metodologia
-
-1. **Dados:** `ccxt.binance().fetch_ohlcv('BTC/USDT', tf, limit=300)`.
-2. **Indicadores:** RSI(14), EMA(50), ATR(14) — usado para dimensionar o SL.
-3. **Estrutura:** compara os últimos topos/fundos de swing → `ALTA` (HH/HL),
-   `BAIXA` (LH/LL) ou `RANGE`.
-4. **POI:** Order Block ou FVG **não mitigado**, na direção da tendência e
-   próximo ao preço (pullback).
-5. **Plano:**
-   - Entrada no limite do POI (inferior p/ LONG, superior p/ SHORT).
-   - SL atrás do pavio do POI + buffer de ATR.
-   - TP1 = +1R; TP2 = próxima liquidez/estrutura (piso 2R).
-   - RR = (TP2 − Entry) / Risco.
-6. **Filtro de qualidade:** se `RR < 1:2` ou não houver POI/confluência válida,
-   retorna explicitamente **"AGUARDAR — Sem setup claro no momento"**.
-
----
-
-## ⚠️ Disclaimer
-
-Conteúdo **educacional**. Trading de cripto envolve risco de perda. Este app **não**
-é recomendação de investimento. Use por sua conta e risco.
