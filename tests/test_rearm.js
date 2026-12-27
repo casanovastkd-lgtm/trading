@@ -19,6 +19,7 @@ function legClimax(shiftH) {
   steps(32, 0.0016, 12); steps(4, 0.00352, 16); pull(6, 0.0025); steps(6, 0.0025, 16); pull(6, 0.0022); steps(5, 0.0028, 18);
   for (let i = 0; i < 2; i++) { const o = p; p *= 1.0005; push(o, o * 1.001, o * 0.999, p, 18); }
   push(p, p * 1.016, p * 0.999, p * 1.014, 45);
+  { const o = p * 1.014; push(o, o * 1.001, o * 0.984, o * 0.985, 30); } // confirmação (rejeição forte)
   cs.forEach((c, i) => { c.time = baseT - (cs.length - 1 - i) * H; });
   return cs;
 }
@@ -28,8 +29,10 @@ function reset() { A.state.colh = { cycles: [], guards: A.freshColhGuards() }; A
 reset();
 let cs = legClimax(0);
 const closed = closedFrom(cs);
-A.colheitaCycle({}, { BTCUSDT: { '1h': closed } }, { 'BTCUSDT|1h': T0 }, cs.at(-1).close);
-ck('arma no fechamento extremo', !!A.activeColheitaCycle());
+A.colheitaCycle({}, { BTCUSDT: { '1h': closedFrom(cs.slice(0, -1)) } }, { 'BTCUSDT|1h': T0 - H }, cs.at(-2).close); // estágio 1: clímax
+ck('clímax sozinho NÃO arma (só candidato)', !A.activeColheitaCycle() && !!A.state.colhInfo.topCand);
+A.colheitaCycle({}, { BTCUSDT: { '1h': closed } }, { 'BTCUSDT|1h': T0 }, cs.at(-1).close); // estágio 2: confirmação
+ck('arma no fechamento de confirmação', !!A.activeColheitaCycle());
 ck('epoch tratada persistida nas guardas', A.loadColheita().guards.lastHandledEpoch === T0);
 
 // 2) operador descarta
@@ -42,9 +45,10 @@ A.colheitaCycle({}, { BTCUSDT: { '1h': closed } }, { 'BTCUSDT|1h': T0 }, cs.at(-
 ck('reload mesma hora NÃO ressuscita o descartado', !A.activeColheitaCycle());
 
 // 4) próximo fechamento (nova época) com extremo volta a armar
-const cs2 = legClimax(1);
+const cs2 = legClimax(2); // clímax em T0+H, confirmação em T0+2H
 const closed2 = closedFrom(cs2);
-A.colheitaCycle({}, { BTCUSDT: { '1h': closed2 } }, { 'BTCUSDT|1h': T0 + H }, cs2.at(-1).close);
+A.colheitaCycle({}, { BTCUSDT: { '1h': closedFrom(cs2.slice(0, -1)) } }, { 'BTCUSDT|1h': T0 + H }, cs2.at(-2).close);
+A.colheitaCycle({}, { BTCUSDT: { '1h': closed2 } }, { 'BTCUSDT|1h': T0 + 2 * H }, cs2.at(-1).close);
 ck('fechamento seguinte (nova época) arma normalmente', !!A.activeColheitaCycle());
 console.log(failures ? '\nFALHAS: ' + failures : '\nREARM: TODOS PASSARAM');
 process.exit(failures ? 1 : 0);

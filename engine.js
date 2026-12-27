@@ -729,6 +729,74 @@ function srTargetZone(zones, price, dir) {
   const above = zones.filter(z => z.mid > price).sort((a, b) => a.mid - b.mid);
   return above[0] || null;
 }
+// --------------------------------------------------------------------------
+// CONTEXTO DO TOPO/FUNDO + CONFIRMAÇÃO — o gatilho do Extremômetro sozinho
+// dispara CEDO (primeiro extremo da pernada). Aqui o extremo vira apenas
+// CANDIDATO: a operação arma na CONFIRMAÇÃO (fechamento de rejeição), com o
+// contexto do movimento medido (divergência RSI/MACD, varredura da zona,
+// esforço de clímax, tamanho da pernada).
+// --------------------------------------------------------------------------
+function topContextAt(candles, ind, i, dir, zones) {
+  const items = [];
+  const c = candles[i];
+  if (!c || !ind) return { score: 0, items, divRsi: false, divMacd: false, swept: false };
+  const short = dir === 'SHORT';
+  const win0 = Math.max(0, i - 36);
+  let pIdx = -1, pPx = short ? -Infinity : Infinity;
+  for (let j = win0; j < i; j++) {
+    const px = short ? candles[j].high : candles[j].low;
+    if (short ? px > pPx : px < pPx) { pPx = px; pIdx = j; }
+  }
+  const rsiNow = ind.rsi[i], rsiPrev = pIdx >= 0 ? ind.rsi[pIdx] : null;
+  const divRsi = pIdx >= 0 && rsiNow != null && rsiPrev != null &&
+    (short ? (c.high > pPx && rsiNow < rsiPrev - 2) : (c.low < pPx && rsiNow > rsiPrev + 2));
+  items.push({ label: divRsi ? 'Divergência de RSI no extremo (preço novo, RSI menor)' : 'Sem divergência de RSI', ok: divRsi, pts: divRsi ? 30 : 0, max: 30 });
+  const macdOk = !!(ind.macd && ind.macd.hist);
+  const hNow = macdOk ? ind.macd.hist[i] : null;
+  const hPrev = macdOk && pIdx >= 0 ? ind.macd.hist[pIdx] : null;
+  const hPrev1 = macdOk && i > 0 ? ind.macd.hist[i - 1] : null;
+  const divMacd = hNow != null && hPrev != null && (short ? hNow < hPrev : hNow > hPrev);
+  const macdTurning = hNow != null && hPrev1 != null && (short ? hNow < hPrev1 : hNow > hPrev1);
+  let macdPts = 0;
+  if (divMacd) macdPts = 20; else if (macdTurning) macdPts = 10;
+  items.push({ label: divMacd ? 'Divergência de MACD no extremo' : macdTurning ? 'MACD virando contra o movimento' : 'MACD ainda a favor do movimento', ok: macdPts >= 10, pts: macdPts, max: 20 });
+  let swept = false;
+  if (zones) for (const z of zones) {
+    if (short ? (c.high > z.top && c.close <= z.top) : (c.low < z.bottom && c.close >= z.bottom)) { swept = true; break; }
+  }
+  items.push({ label: swept ? 'Varreu a zona e fechou de volta (fakeout)' : 'Não varreu/fechou de volta na zona', ok: swept, pts: swept ? 25 : 0, max: 25 });
+  const atr = ind.atr ? ind.atr[i] : 0;
+  const range = c.high - c.low;
+  const climax = atr > 0 && range >= 1.3 * atr && range > 0 &&
+    (short ? (c.high - c.close) / range <= 0.3 : (c.close - c.low) / range <= 0.3);
+  items.push({ label: climax ? 'Candle de esforço/clímax na extrema' : 'Sem candle de clímax na extrema', ok: climax, pts: climax ? 15 : 0, max: 15 });
+  let lo = Infinity, hi = -Infinity;
+  for (let j = win0; j < i; j++) { if (candles[j].low < lo) lo = candles[j].low; if (candles[j].high > hi) hi = candles[j].high; }
+  const legPct = lo > 0 && isFinite(hi) ? (hi / lo - 1) * 100 : 0;
+  const legPts = legPct >= 4 ? 10 : legPct >= 3 ? 6 : legPct >= 2 ? 3 : 0;
+  items.push({ label: `Pernada impulsiva de ${legPct.toFixed(1)}% (36h)`, ok: legPts >= 6, pts: legPts, max: 10 });
+  const score = Math.min(100, items.reduce((a, it) => a + it.pts, 0));
+  return { score, items, divRsi, divMacd: macdPts >= 20, swept };
+}
+function confirmTop(cand, k, dir) {
+  // cand = candle candidato (extremo); k = candle seguinte avaliado.
+  // Forte: fechou além do meio do clímax ou fakeout (nova extrema + fechou de volta).
+  // Fraca: corpo de reação fechando além do fechamento do candidato.
+  if (!cand || !k) return { confirmed: false };
+  const mid = (cand.open + cand.close) / 2;
+  if (dir === 'SHORT') {
+    if (!(k.close < cand.close)) return { confirmed: false };
+    const sweepFail = k.high > cand.high;
+    if (k.close < mid || sweepFail) return { confirmed: true, strength: 'Forte', reason: sweepFail ? 'nova máxima com fechamento de rejeição (fakeout)' : 'fechou abaixo do meio do candle de clímax' };
+    if (k.close < k.open) return { confirmed: true, strength: 'Fraca', reason: 'corpo de rejeição abaixo do fechamento do clímax' };
+    return { confirmed: false };
+  }
+  if (!(k.close > cand.close)) return { confirmed: false };
+  const sweepFail = k.low < cand.low;
+  if (k.close > mid || sweepFail) return { confirmed: true, strength: 'Forte', reason: sweepFail ? 'nova mínima com fechamento de rejeição (fakeout)' : 'fechou acima do meio do candle de clímax' };
+  if (k.close > k.open) return { confirmed: true, strength: 'Fraca', reason: 'corpo de rejeição acima do fechamento do clímax' };
+  return { confirmed: false };
+}
 function detectExtremeEvents(candles) {
   if (!candles || candles.length < 40) return [];
   const ind = extremeIndicators(candles);
@@ -750,6 +818,6 @@ if (typeof module !== 'undefined' && module.exports) {
     COLH, buildLadder, stepQty, ret24h,
     atrSMA, FLUSH_CFG, detectFlushes, latestFlushPattern,
     EXTREMO_CFG, extremeIndicators, extremeAt, detectExtremeEvents,
-    detectSRZones, srConfluence, srTargetZone,
+    detectSRZones, srConfluence, srTargetZone, topContextAt, confirmTop,
   };
 }

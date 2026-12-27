@@ -108,6 +108,25 @@ function simulate(candles, opts) {
   };
 
   let i = 80;
+  let cand = null; // candidato a topo/fundo (estágio 1) — confirmação no estágio 2
+  const guardBlocked = (dir, cnd) => {
+    const r24 = ret24(i);
+    const today = dayPnl.get(dayKey(cnd.time)) || 0;
+    return cnd.time < guards.cooldownUntil ? 'cooldown' :
+      (today / o.banca * 100) <= COLH.DAY_GUARD_PCT ? 'guarda-diaria' :
+      (r24 != null && Math.abs(r24) > COLH.CASCADE_PCT) ? 'cascata' :
+      dir === 'LONG' && !guards.rearmLong ? 'histerese-long' :
+      dir === 'SHORT' && !guards.rearmShort ? 'histerese-short' : null;
+  };
+  const stageAt = (idx, dir, score) => {
+    const cnd = candles[idx];
+    const _win = candles.slice(Math.max(0, idx - 299), idx + 1);
+    const _zones = E.detectSRZones(_win);
+    const _conf = E.srConfluence(_zones, cnd.close, dir, ind.atr[idx] || 0, { lo: cnd.low, hi: cnd.high });
+    if (_conf.grade !== 'PLENA' && _conf.grade !== 'FORTE') { blockedSR++; return null; }
+    const ctx = E.topContextAt(candles, ind, idx, dir, _zones);
+    return { dir, idx, score, contextScore: ctx.score, conf: _conf, tz: E.srTargetZone(_zones, cnd.close, dir), atr: ind.atr[idx] || 0 };
+  };
   while (i < candles.length) {
     const c = candles[i];
     const ex = E.extremeAt(candles, ind, i);
@@ -117,33 +136,39 @@ function simulate(candles, opts) {
       if (rsi >= COLH.REARM_LONG_RSI) guards.rearmLong = true;
       if (rsi <= COLH.REARM_SHORT_RSI) guards.rearmShort = true;
     }
-    let sig = null;
-    if (ex && ex.triggerOB) sig = { dir: 'SHORT', score: ex.scoreOB };
-    else if (ex && ex.triggerOS) sig = { dir: 'LONG', score: ex.scoreOS };
+    let trig = null;
+    if (ex && ex.triggerOB) trig = { dir: 'SHORT', score: ex.scoreOB };
+    else if (ex && ex.triggerOS) trig = { dir: 'LONG', score: ex.scoreOS };
 
-    if (!sig) { i++; continue; }
-    const r24 = ret24(i);
-    const today = dayPnl.get(dayKey(c.time)) || 0;
-    const blocked =
-      c.time < guards.cooldownUntil ? 'cooldown' :
-      (today / o.banca * 100) <= COLH.DAY_GUARD_PCT ? 'guarda-diaria' :
-      (r24 != null && Math.abs(r24) > COLH.CASCADE_PCT) ? 'cascata' :
-      sig.dir === 'LONG' && !guards.rearmLong ? 'histerese-long' :
-      sig.dir === 'SHORT' && !guards.rearmShort ? 'histerese-short' : null;
-    if (blocked) { i++; continue; }
-    // Confluência S/R (como no app): extrema do candle de clímax a <=1,5xATR da banda.
-    const _win = candles.slice(Math.max(0, i - 299), i + 1);
-    const _zones = E.detectSRZones(_win);
-    const _conf = E.srConfluence(_zones, c.close, sig.dir, ind.atr[i] || 0, { lo: c.low, hi: c.high });
-    if (_conf.grade !== 'PLENA' && _conf.grade !== 'FORTE') { blockedSR++; i++; continue; }
-    const _tz = E.srTargetZone(_zones, c.close, sig.dir);
-
+    if (cand) { // expira: idade ou flush já passou
+      const cc0 = candles[cand.idx];
+      const retraced = cand.dir === 'SHORT' ? (cc0.high - c.close) / cc0.high * 100 : (c.close - cc0.low) / cc0.low * 100;
+      if (i - cand.idx > 12 || retraced > 3.5) cand = null;
+    }
+    if (cand && trig && trig.dir === cand.dir) {
+      const cc0 = candles[cand.idx];
+      if (trig.dir === 'SHORT' ? c.high > cc0.high : c.low < cc0.low) {
+        cand = stageAt(i, trig.dir, trig.score) || cand; // esticou: extrema nova, não vende cedo
+        i++; continue;
+      }
+    }
+    if (cand && trig && trig.dir !== cand.dir) cand = null;
+    if (!cand && trig) { cand = stageAt(i, trig.dir, trig.score); i++; continue; }
+    if (!cand) { i++; continue; }
+    const cc = candles[cand.idx];
+    const conf = E.confirmTop(cc, c, cand.dir);
+    if (!conf.confirmed || (conf.strength !== 'Forte' && cand.contextScore < 50)) { i++; continue; }
+    const sig = { dir: cand.dir, score: cand.score };
+    if (guardBlocked(sig.dir, c)) { i++; continue; } // candidato segue vivo p/ próximo fechamento
+    const _conf = cand.conf, _tz = cand.tz;
     const lad = E.buildLadder(c.close, sig.dir, o.margin);
     const cyc = {
       dir: sig.dir, score: sig.score, base: c.close, baseTime: c.time, baseIdx: i,
       layers: lad.layers.map(l => ({ ...l, filled: false })), sl: lad.sl,
       srGrade: _conf.grade, srMid: _conf.zone ? +_conf.zone.mid.toFixed(2) : null,
-      srStop: _conf.zone ? +((sig.dir === 'SHORT' ? _conf.zone.top + 0.5 * (ind.atr[i] || c.close * 0.003) : _conf.zone.bottom - 0.5 * (ind.atr[i] || c.close * 0.003))).toFixed(2) : null,
+      srStop: _conf.zone ? +((sig.dir === 'SHORT' ? _conf.zone.top + 0.5 * cand.atr : _conf.zone.bottom - 0.5 * cand.atr)).toFixed(2) : null,
+      topExtreme: +(cand.dir === 'SHORT' ? cc.high : cc.low).toFixed(2), contextScore: cand.contextScore,
+      confirmStrength: conf.strength, confirmReason: conf.reason,
       srTargetMid: _tz ? +_tz.mid.toFixed(2) : null,
       trailActive: false, trailExtreme: null, outcome: null, exitPrice: null, exitTime: null, pnl: null,
     };
@@ -187,6 +212,7 @@ function simulate(candles, opts) {
     else { cyc.pnl = 0; cyc.outcome = 'SEM-FILL'; }
 
     cycles.push(cyc);
+    cand = null;
     if (sig.dir === 'LONG') guards.rearmLong = false; else guards.rearmShort = false;
     if (cyc.outcome === 'DISJUNTOR') guards.cooldownUntil = cyc.exitTime + COLH.COOLDOWN_H * H;
     if (cyc.pnl) dayPnl.set(dayKey(cyc.exitTime), (dayPnl.get(dayKey(cyc.exitTime)) || 0) + cyc.pnl);
@@ -216,6 +242,7 @@ function simulate(candles, opts) {
       base: +c2.base.toFixed(2), outcome: c2.outcome,
       exit: c2.exitPrice != null ? +c2.exitPrice.toFixed(2) : null,
       srGrade: c2.srGrade, srMid: c2.srMid, srStop: c2.srStop, srTargetMid: c2.srTargetMid,
+      topExtreme: c2.topExtreme, context: c2.contextScore, confirm: c2.confirmStrength,
       pnl: c2.pnl, fills: c2.layers.filter(l => l.filled).length,
       durH: +((c2.exitTime - c2.baseTime) / H).toFixed(1),
     })),

@@ -18,7 +18,8 @@ function legClimax(dir){ // dir SHORT=topo euforia, LONG=fundo pânico
   const pull=(n,rate)=>{ for(let i=0;i<n;i++){ const o=p; p*=(1-sgn*rate); push(o,Math.max(o,p)*1.001,Math.min(o,p)*0.999,p,14); } };
   steps(32, 0.0016, 12); steps(4, 0.00352, 16); pull(6, 0.0025); steps(6, 0.0025, 16); pull(6, 0.0022); steps(5, 0.0028, 18);
   for(let i=0;i<2;i++){ const o=p; p=o*(1+sgn*0.0005); push(o,o*1.001,o*0.999,p,18); }
-  if(dir==='SHORT') push(p,p*1.016,p*0.999,p*1.014,45); else push(p,p*1.001,p*0.984,p*0.986,45);
+  if(dir==='SHORT'){ push(p,p*1.016,p*0.999,p*1.014,45); const o=p*1.014; push(o,o*1.001,o*0.984,o*0.985,30); }
+  else { push(p,p*1.001,p*0.984,p*0.986,45); const o=p*0.986; push(o,o*0.999,o*1.016,o*1.015,30); } // confirmação
   cs.forEach((c,i)=>{ c.time=T0-(cs.length-1-i)*H; });
   return cs;
 }
@@ -33,17 +34,23 @@ function flushInUp(){ // flush vermelho violento após pernada de alta, RSI cai 
 // 1) Foto: topo de euforia -> VENDA por sobrecompra
 reset();
 let cs = legClimax('SHORT');
+A.colheitaCycle({}, {BTCUSDT:{'1h':closedFrom(cs.slice(0,-1))}}, {'BTCUSDT|1h':T0-H}, cs[cs.length-2].close);
+ck('clímax NÃO arma sozinho (candidato — não vende cedo)', !A.activeColheitaCycle() && !!A.state.colhInfo.topCand);
+ck('Extremômetro OB≥70 no clímax', A.state.colhInfo.extreme && A.state.colhInfo.extreme.scoreOB>=70);
+ck('itens do extremômetro auditáveis (7)', A.state.colhInfo.extreme.itemsOB.length===7);
 A.colheitaCycle({}, {BTCUSDT:{'1h':closedFrom(cs)}}, {'BTCUSDT|1h':T0}, cs[cs.length-1].close);
 let cyc = A.activeColheitaCycle();
-ck('foto arma SHORT por EXTREMO', !!cyc && cyc.dir==='SHORT' && cyc.source==='EXTREMO');
-ck('Extremômetro OB≥70 no info', A.state.colhInfo.extreme && A.state.colhInfo.extreme.scoreOB>=70);
-ck('itens do extremômetro auditáveis (7)', A.state.colhInfo.extreme.itemsOB.length===7);
+ck('foto arma SHORT por EXTREMO após confirmação', !!cyc && cyc.dir==='SHORT' && cyc.source==='EXTREMO' && cyc.extremeScore>=70);
+ck('base = fechamento da confirmação; extrema exata do clímax', !!cyc && cyc.base===cs[cs.length-1].close && cyc.topExtreme===cs[cs.length-2].high);
 // 2) Fundo de pânico -> COMPRA por sobrevenda
 reset();
 cs = legClimax('LONG');
+A.colheitaCycle({}, {BTCUSDT:{'1h':closedFrom(cs.slice(0,-1))}}, {'BTCUSDT|1h':T0-H}, cs[cs.length-2].close);
+ck('fundo NÃO compra no primeiro extremo (candidato)', !A.activeColheitaCycle() && !!A.state.colhInfo.topCand);
 A.colheitaCycle({}, {BTCUSDT:{'1h':closedFrom(cs)}}, {'BTCUSDT|1h':T0}, cs[cs.length-1].close);
 cyc = A.activeColheitaCycle();
-ck('fundo arma LONG por EXTREMO', !!cyc && cyc.dir==='LONG' && cyc.extremeSide==='OS' && cyc.extremeScore>=70);
+ck('fundo arma LONG por EXTREMO após confirmação', !!cyc && cyc.dir==='LONG' && cyc.extremeSide==='OS' && cyc.extremeScore>=70);
+ck('extrema exata do fundo = mínima do clímax', !!cyc && cyc.topExtreme===cs[cs.length-2].low);
 // 3) Flush isolado (RSI ~36, sem extremo) NÃO arma mais sozinho
 reset();
 cs = flushInUp();
