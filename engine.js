@@ -810,6 +810,323 @@ function detectExtremeEvents(candles) {
   return out;
 }
 
+// --------------------------------------------------------------------------
+// BTC TRADE INTELLIGENCE (BTI) — camada de inteligência operacional.
+// Reaproveita os indicadores acima (Extremômetro, S/R, contexto, confirmação)
+// com uma camada NOVA de interpretação: regime de mercado 1h, score de
+// confluência contextual (não é só somar indicadores), plano estrutural
+// entrada/stop/alvo e ciclo de vida do sinal. Decisões só em candle FECHADO.
+// --------------------------------------------------------------------------
+
+// Série de tendência (-1/0/1) por barra: preço vs EMA20 + inclinação da EMA20.
+function btiTrendSeries(candles) {
+  if (!candles || !candles.length) return [];
+  const e = ema(candles.map(c => c.close), 20);
+  return candles.map((c, i) => {
+    if (e[i] == null || i < 8 || e[i - 8] == null) return 0;
+    const slope = (e[i] / e[i - 8] - 1) * 100;
+    if (c.close > e[i] && slope > 0.05) return 1;
+    if (c.close < e[i] && slope < -0.05) return -1;
+    return 0;
+  });
+}
+
+// Agrega candles 1h em buckets maiores (4h/1d) p/ tendência histórica multi-TF.
+function btiAggregateCandles(candles, bucketMs) {
+  const out = [];
+  let cur = null;
+  for (const c of candles) {
+    const b = Math.floor(c.time / bucketMs) * bucketMs;
+    if (!cur || cur.time !== b) { cur = { time: b, open: c.open, high: c.high, low: c.low, close: c.close, volume: c.volume || 0 }; out.push(cur); }
+    else { cur.high = Math.max(cur.high, c.high); cur.low = Math.min(cur.low, c.low); cur.close = c.close; cur.volume += (c.volume || 0); }
+  }
+  return out;
+}
+
+// Regime de mercado no candle idx (fechado): tendência + volatilidade + exaustão bruta.
+function btiRegime(candles, ind, idx) {
+  const c = candles && candles[idx];
+  if (!c) return null;
+  const e20 = ind && ind.ema20 ? ind.ema20[idx] : null;
+  const atr = ind && ind.atr ? ind.atr[idx] : null;
+  let atrMed = null;
+  if (ind && ind.atr) {
+    const w = ind.atr.slice(Math.max(0, idx - 49), idx + 1).filter(v => v != null);
+    if (w.length >= 10) atrMed = w.reduce((a, b) => a + b, 0) / w.length;
+  }
+  const volRatio = (atr && atrMed) ? atr / atrMed : 1;
+  const volRegime = volRatio >= 1.25 ? 'EXPANSION' : volRatio <= 0.8 ? 'COMPRESSION' : 'NORMAL';
+  const slope = (e20 != null && idx >= 8 && ind.ema20[idx - 8] != null) ? (e20 / ind.ema20[idx - 8] - 1) * 100 : 0;
+  const ret36 = idx >= 36 && candles[idx - 36].close > 0 ? (c.close / candles[idx - 36].close - 1) * 100 : 0;
+  let trendDir = 0;
+  if (e20 != null && c.close > e20 && slope > 0.05 && ret36 > 0.8) trendDir = 1;
+  else if (e20 != null && c.close < e20 && slope < -0.05 && ret36 < -0.8) trendDir = -1;
+  const regime = trendDir > 0 ? 'UPTREND' : trendDir < 0 ? 'DOWNTREND' : 'RANGE';
+  const stretchPct = e20 ? (c.close / e20 - 1) * 100 : 0;
+  return {
+    regime, trendDir, volRegime, volRatio: +volRatio.toFixed(2),
+    atr: atr != null ? atr : null, atrPct: atr ? +(atr / c.close * 100).toFixed(3) : null,
+    stretchPct: +stretchPct.toFixed(2), ret36: +ret36.toFixed(2), ema20: e20,
+  };
+}
+
+// Score de confluência CONTEXTUAL (0–100). Não é probabilidade de lucro:
+// é uma medida de alinhamento de evidências, calibrável pelo backtest.
+// p: {dir, regime, trendD1, trendH4, trendH1 (-1/0/1), confGrade (0..3),
+//     ctxScore, extScore, macdTurn, volMult, stretchPct, rr}
+function btiScoreSetup(p) {
+  const pros = [], cons = [], blockers = [];
+  let score = 0;
+  const dirSign = p.dir === 'LONG' ? 1 : -1;
+  const align = t => (t == null || t === 0) ? 0 : (Math.sign(t) === dirSign ? 1 : -1);
+  // Zona S/R (a região importa mais no RANGE)
+  const srPts = p.confGrade >= 3 ? 25 : p.confGrade === 2 ? 18 : p.confGrade === 1 ? 6 : 0;
+  score += srPts;
+  if (p.confGrade >= 2) pros.push(`Confluência S/R ${p.confGrade >= 3 ? 'PLENA' : 'FORTE'}${p.zoneRole ? ' · ' + p.zoneRole : ''}`);
+  else if (p.confGrade === 1) cons.push('Zona S/R apenas FRACA');
+  else blockers.push('Sem zona S/R — exige PLENA/FORTE');
+  // Contexto da pernada (divergências, sweep, clímax) e Extremômetro
+  score += Math.round((p.ctxScore || 0) * 0.25);
+  if ((p.ctxScore || 0) >= 60) pros.push(`Contexto da pernada ${Math.round(p.ctxScore)}/100`);
+  else if ((p.ctxScore || 0) < 30) cons.push(`Contexto fraco (${Math.round(p.ctxScore || 0)}/100)`);
+  score += Math.round((p.extScore || 0) * 0.15);
+  if ((p.extScore || 0) >= 70) pros.push(`Extremômetro ${Math.round(p.extScore)}/100`);
+  // Hierarquia multi-TF: 1D manda mais, 4H estrutura, 1H confirma (pesos caem no RANGE)
+  const rangeMode = p.regime === 'RANGE';
+  const wD = rangeMode ? 5 : 10, w4 = rangeMode ? 5 : 10, w1 = rangeMode ? 3 : 5;
+  const aD = align(p.trendD1), a4 = align(p.trendH4), a1 = align(p.trendH1);
+  score += aD * wD + a4 * w4 + a1 * w1;
+  if (aD > 0) pros.push('Tendência diária alinhada'); else if (aD < 0) cons.push('Tendência diária contra');
+  if (a4 > 0) pros.push('Estrutura 4H alinhada'); else if (a4 < 0) cons.push('Estrutura 4H contra');
+  if (a1 > 0) pros.push('1H alinhado'); else if (a1 < 0) cons.push('1H contra (operação de reversão)');
+  if (aD < 0 && !(p.confGrade >= 3 && (p.ctxScore || 0) >= 60)) blockers.push('Contra a tendência diária sem PLENA + contexto ≥60 para compensar');
+  if (a1 < 0 && (p.ctxScore || 0) < 50) blockers.push('Reversão contra o 1H com contexto <50');
+  // Momentum e volume no momento da confirmação
+  if (p.macdTurn) { score += 8; pros.push('MACD virando a favor'); }
+  else { score -= 4; cons.push('Momentum (MACD) ainda contra'); }
+  const vm = p.volMult || 0;
+  if (vm >= 2) { score += 8; pros.push(`Volume de clímax ${vm.toFixed(1)}× a média`); }
+  else if (vm >= 1.5) { score += 6; pros.push(`Volume ${vm.toFixed(1)}× acima da média`); }
+  else if (vm > 0 && vm < 1) { score -= 3; cons.push('Volume abaixo da média'); }
+  // Exaustão (alongamento vs EMA20 alimenta a reversão; sem exaustão, reversão é fraca)
+  const st = Math.abs(p.stretchPct || 0);
+  if (st >= 1.2) { score += 6; pros.push(`Alongamento vs EMA20 ${st.toFixed(1)}% (exaustão)`); }
+  else if (st < 0.4) score -= 2;
+  // Qualidade do plano
+  if (p.rr == null || p.rr < 1.5) blockers.push(`R:R insuficiente (${p.rr == null ? '—' : p.rr.toFixed(2)})`);
+  else if (p.rr >= 2) { score += 5; pros.push(`R:R ${p.rr.toFixed(2)}`); }
+  else { score += 3; pros.push(`R:R ${p.rr.toFixed(2)} (mínimo aceitável)`); }
+  score = Math.max(0, Math.min(100, Math.round(score)));
+  const band = score >= 85 ? 'ALTA_CONFLUENCIA' : score >= 75 ? 'INTERESSANTE' : score >= 60 ? 'EM_DESENVOLVIMENTO' : score >= 40 ? 'FRACA' : 'NENHUMA';
+  return { score, band, pros, cons, blockers, tfAlign: { d1: aD, h4: a4, h1: a1 } };
+}
+
+// Plano estrutural: entrada no fechamento de confirmação; stop além da zona
+// (+0,5×ATR) com distância mínima de 0,75×ATR; alvo na zona oposta se der
+// R:R ≥1,5, senão R múltiplo fixo (parâmetro, avaliado no backtest).
+function btiPlan(o) {
+  const entry = o.entry, dir = o.dir, sign = dir === 'LONG' ? 1 : -1;
+  const atr = o.atr && o.atr > 0 ? o.atr : entry * 0.01;
+  let stop;
+  if (o.zone) {
+    const structStop = dir === 'LONG' ? o.zone.bottom - 0.5 * atr : o.zone.top + 0.5 * atr;
+    stop = dir === 'LONG' ? Math.min(structStop, entry - 0.75 * atr) : Math.max(structStop, entry + 0.75 * atr);
+  } else stop = entry - sign * 0.75 * atr;
+  const risk = Math.abs(entry - stop);
+  let target = null, targetSrc = 'R';
+  if (o.tzMid != null && (sign > 0 ? o.tzMid > entry : o.tzMid < entry) && Math.abs(o.tzMid - entry) / risk >= 1.5) {
+    target = o.tzMid; targetSrc = 'ZONA_OPOSTA';
+  }
+  if (target == null) target = entry + sign * (o.rr || 2) * risk;
+  const rr = risk > 0 ? Math.abs(target - entry) / risk : 0;
+  return {
+    entry, stop, target, rr: +rr.toFixed(3), targetSrc,
+    riskPct: +(risk / entry * 100).toFixed(3), rewardPct: +(Math.abs(target - entry) / entry * 100).toFixed(3),
+  };
+}
+
+// Ciclo de vida do sinal sobre as velas seguintes (todas já fechadas na chamada):
+// AGUARDANDO (não tocou a entrada) -> ATIVO (tocou) -> LUCRO/PREJUIZO;
+// CANCELADO se invalidar antes da entrada ou vencer a validade. Conservador:
+// invalidação antes do toque na mesma vela cancela; SL antes do TP na mesma vela.
+function btiSetupOutcome(candles, setup) {
+  const long = setup.dir === 'LONG';
+  let filled = false, fillIdx = null;
+  for (let j = setup.confirmIdx + 1; j < candles.length; j++) {
+    const k = candles[j];
+    if (!filled) {
+      const adverse = long ? k.low <= setup.stop : k.high >= setup.stop;
+      if (adverse) return { status: 'CANCELADO', exitPrice: setup.stop, exitTime: k.time, exitIdx: j, filled: false, fillIdx: null };
+      if (setup.validUntilTime != null && k.time > setup.validUntilTime) return { status: 'CANCELADO', exitPrice: null, exitTime: k.time, exitIdx: j, filled: false, fillIdx: null, reason: 'validade' };
+      const touched = long ? k.low <= setup.entry : k.high >= setup.entry;
+      if (touched) { filled = true; fillIdx = j; }
+      else continue;
+    }
+    const slHit = long ? k.low <= setup.stop : k.high >= setup.stop;
+    const tpHit = long ? k.high >= setup.target : k.low <= setup.target;
+    if (slHit) return { status: 'PREJUIZO', exitPrice: setup.stop, exitTime: k.time, exitIdx: j, filled: true, fillIdx };
+    if (tpHit) return { status: 'LUCRO', exitPrice: setup.target, exitTime: k.time, exitIdx: j, filled: true, fillIdx };
+  }
+  if (!filled) return { status: 'AGUARDANDO', exitPrice: null, exitTime: null, exitIdx: candles.length - 1, filled: false, fillIdx: null };
+  return { status: 'ATIVO', exitPrice: null, exitTime: null, exitIdx: candles.length - 1, filled: true, fillIdx };
+}
+
+// Retorno líquido em R (R = distância entrada->stop), descontando custo de
+// execução round-trip + slippage como % do preço de entrada (padrão 0,14%).
+function btiTradeR(setup, exitPrice, feePct) {
+  const risk = Math.abs(setup.entry - setup.stop);
+  if (!risk || exitPrice == null) return null;
+  const sgn = setup.dir === 'LONG' ? 1 : -1;
+  const grossR = sgn * (exitPrice - setup.entry) / risk;
+  const costR = ((feePct == null ? 0.14 : feePct) / 100 * setup.entry) / risk;
+  return +(grossR - costR).toFixed(4);
+}
+
+// Varre candles 1h (fechados) procurando setups validados: dois estágios
+// (Extremômetro+S/R -> confirmação de rejeição) + score contextual ≥ minScore
+// e sem bloqueios. opts: {trendsFn(idx)->{d1,h4,h1}, minScore, validityBars, rr, withOutcome}
+function btiFindSetups(candles, opts) {
+  const o = Object.assign({ minScore: 75, validityBars: 48, rr: 2, withOutcome: true, trendsFn: null }, opts || {});
+  const HH = 3600000;
+  const ind = extremeIndicators(candles);
+  const hist = ind.macd ? ind.macd.hist : [];
+  const volSma = candles.map((c, i) => i >= 20 ? candles.slice(i - 20, i).reduce((a, k) => a + (k.volume || 0), 0) / 20 : null);
+  const ret24 = i => (i >= 24 && candles[i - 24].close > 0) ? (candles[i].close / candles[i - 24].close - 1) * 100 : null;
+  const stageAt = (idx, dir, score) => {
+    const cnd = candles[idx];
+    const win = candles.slice(Math.max(0, idx - 299), idx + 1);
+    const zones = detectSRZones(win);
+    const conf = srConfluence(zones, cnd.close, dir, ind.atr[idx] || 0, { lo: cnd.low, hi: cnd.high });
+    if (conf.grade !== 'PLENA' && conf.grade !== 'FORTE') return null;
+    const ctx = topContextAt(candles, ind, idx, dir, zones);
+    return { dir, idx, score, contextScore: ctx.score, conf, atr: ind.atr[idx] || 0 };
+  };
+  const gradeNum = g => g === 'PLENA' ? 3 : g === 'FORTE' ? 2 : g === 'FRACA' ? 1 : 0;
+  const out = [];
+  let i = 80, cand = null;
+  while (i < candles.length) {
+    const c = candles[i];
+    const ex = extremeAt(candles, ind, i);
+    let trig = null;
+    if (ex && ex.triggerOB) trig = { dir: 'SHORT', score: ex.scoreOB };
+    else if (ex && ex.triggerOS) trig = { dir: 'LONG', score: ex.scoreOS };
+    if (cand) {
+      const cc0 = candles[cand.idx];
+      const retraced = cand.dir === 'SHORT' ? (cc0.high - c.close) / cc0.high * 100 : (c.close - cc0.low) / cc0.low * 100;
+      if (i - cand.idx > 12 || retraced > 3.5) cand = null;
+    }
+    if (cand && trig && trig.dir === cand.dir) {
+      const cc0 = candles[cand.idx];
+      if (trig.dir === 'SHORT' ? c.high > cc0.high : c.low < cc0.low) {
+        cand = stageAt(i, trig.dir, trig.score) || cand;
+        i++; continue;
+      }
+    }
+    if (cand && trig && trig.dir !== cand.dir) cand = null;
+    if (!cand && trig) { cand = stageAt(i, trig.dir, trig.score); i++; continue; }
+    if (!cand) { i++; continue; }
+    const cc = candles[cand.idx];
+    const conf = confirmTop(cc, c, cand.dir);
+    if (!conf.confirmed || (conf.strength !== 'Forte' && cand.contextScore < 50)) { i++; continue; }
+    const r24 = ret24(i);
+    if (r24 != null && Math.abs(r24) > 12) { i++; continue; } // mercado anormal: não opera (cascata)
+    // plano (alvo recalculado da base real, como no ciclo ao vivo)
+    const zonesNow = detectSRZones(candles.slice(Math.max(0, i - 299), i + 1));
+    const tzArm = srTargetZone(zonesNow, c.close, cand.dir);
+    const plan = btiPlan({ entry: c.close, dir: cand.dir, zone: cand.conf.zone, tzMid: tzArm ? tzArm.mid : null, atr: cand.atr || ind.atr[i] || 0, rr: o.rr });
+    const reg = btiRegime(candles, ind, i);
+    const tr = o.trendsFn ? o.trendsFn(i) : { d1: 0, h4: 0, h1: 0 };
+    const hNow = hist[i] != null ? hist[i] : 0, hPrev = i > 0 && hist[i - 1] != null ? hist[i - 1] : 0;
+    const macdTurn = cand.dir === 'LONG' ? (hNow > hPrev) : (hNow < hPrev);
+    const volMult = volSma[i] && volSma[i] > 0 ? (c.volume || 0) / volSma[i] : 0;
+    const sc = btiScoreSetup({
+      dir: cand.dir, regime: reg ? reg.regime : 'RANGE',
+      trendD1: tr.d1, trendH4: tr.h4, trendH1: tr.h1 != null ? tr.h1 : (reg ? reg.trendDir : 0),
+      confGrade: gradeNum(cand.conf.grade), zoneRole: cand.conf.zone ? cand.conf.role : null,
+      ctxScore: cand.contextScore, extScore: cand.score,
+      macdTurn, volMult, stretchPct: reg ? reg.stretchPct : 0, rr: plan.rr,
+    });
+    if (sc.score < o.minScore || sc.blockers.length) { i++; continue; } // candidata segue viva até expirar
+    const setup = {
+      dir: cand.dir, confirmIdx: i, time: c.time,
+      entry: plan.entry, stop: plan.stop, target: plan.target, rr: plan.rr,
+      riskPct: plan.riskPct, rewardPct: plan.rewardPct, targetSrc: plan.targetSrc,
+      score: sc.score, band: sc.band, pros: sc.pros, cons: sc.cons, blockers: sc.blockers, tfAlign: sc.tfAlign,
+      regime: reg ? reg.regime : 'RANGE', volRegime: reg ? reg.volRegime : 'NORMAL',
+      srGrade: cand.conf.grade, ctxScore: cand.contextScore, extScore: cand.score,
+      confirmStrength: conf.strength,
+      validUntilTime: c.time + o.validityBars * HH,
+    };
+    if (o.withOutcome) {
+      const oc = btiSetupOutcome(candles, setup);
+      Object.assign(setup, oc);
+      setup.r = oc.filled && oc.exitPrice != null ? btiTradeR(setup, oc.exitPrice, o.feePct) : null;
+      out.push(setup);
+      cand = null;
+      i = (oc.exitIdx != null ? oc.exitIdx + 1 : i + 1);
+    } else {
+      out.push(setup);
+      cand = null;
+      i++;
+    }
+  }
+  return out;
+}
+
+// Métricas sobre trades fechados (vetor com campo r em múltiplos de R).
+function btiMetrics(trades) {
+  const list = (trades || []).filter(t => t && t.r != null);
+  const n = list.length;
+  if (!n) return { n: 0, winrate: null, profitFactor: null, expectancyR: null, avgWinR: null, avgLossR: null, maxDdR: 0, sharpe: null, sortino: null, netR: 0 };
+  const wins = list.filter(t => t.r > 0), losses = list.filter(t => t.r <= 0);
+  const grossW = wins.reduce((a, t) => a + t.r, 0);
+  const grossL = Math.abs(losses.reduce((a, t) => a + t.r, 0));
+  const netR = +list.reduce((a, t) => a + t.r, 0).toFixed(3);
+  const mean = netR / n;
+  const sd = Math.sqrt(list.reduce((a, t) => a + (t.r - mean) * (t.r - mean), 0) / n);
+  const downside = Math.sqrt(list.reduce((a, t) => a + (t.r < 0 ? t.r * t.r : 0), 0) / n);
+  let eq = 0, peak = 0, maxDd = 0;
+  list.forEach(t => { eq += t.r; peak = Math.max(peak, eq); maxDd = Math.min(maxDd, eq - peak); });
+  const r3 = v => v == null ? null : +v.toFixed(3);
+  return {
+    n, winrate: +(wins.length / n * 100).toFixed(1),
+    profitFactor: grossL > 0 ? r3(grossW / grossL) : (grossW > 0 ? 999 : 0),
+    expectancyR: r3(mean), avgWinR: wins.length ? r3(grossW / wins.length) : null,
+    avgLossR: losses.length ? r3(-grossL / losses.length) : null,
+    maxDdR: r3(maxDd), netR,
+    sharpe: sd > 0 ? r3(mean / sd) : null, sortino: downside > 0 ? r3(mean / downside) : null,
+  };
+}
+
+// Backtest BTI sobre candles 1h reais: setups validados -> desfecho -> métricas,
+// recortes LONG/SHORT e regime, calibração por faixa de score, metades do
+// período (validação fora da primeira metade) e baseline buy&hold do período.
+function btiBacktest(candles, opts) {
+  const setups = btiFindSetups(candles, opts || {});
+  const closed = setups.filter(s2 => s2.filled && (s2.status === 'LUCRO' || s2.status === 'PREJUIZO'));
+  const byDir = {}, byRegime = {}, calib = {};
+  ['LONG', 'SHORT'].forEach(d => { byDir[d] = btiMetrics(closed.filter(t => t.dir === d)); });
+  [...new Set(closed.map(t => t.regime))].forEach(r => { byRegime[r] = btiMetrics(closed.filter(t => t.regime === r)); });
+  [...new Set(closed.map(t => t.band))].forEach(b => {
+    const g = closed.filter(t => t.band === b);
+    calib[b] = { n: g.length, winrate: g.length ? +(g.filter(t => t.r > 0).length / g.length * 100).toFixed(1) : null };
+  });
+  const half = Math.floor(closed.length / 2);
+  const buyHoldPct = candles.length > 81 && candles[80].close > 0
+    ? +((candles[candles.length - 1].close / candles[80].close - 1) * 100).toFixed(2) : null;
+  return {
+    setups: setups.length, trades: closed.length,
+    metrics: btiMetrics(closed), byDir, byRegime, calibration: calib,
+    firstHalf: btiMetrics(closed.slice(0, half)), secondHalf: btiMetrics(closed.slice(half)),
+    buyHoldPct,
+    detail: closed.slice(-60).map(t => ({
+      time: new Date(t.time).toISOString(), dir: t.dir, score: t.score, band: t.band, regime: t.regime,
+      entry: +t.entry.toFixed(2), stop: +t.stop.toFixed(2), target: +t.target.toFixed(2), rr: t.rr,
+      outcome: t.status, r: t.r, exitTime: t.exitTime ? new Date(t.exitTime).toISOString() : null,
+    })),
+  };
+}
+
 // Exporta para testes em Node (inofensivo no navegador).
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
@@ -819,5 +1136,7 @@ if (typeof module !== 'undefined' && module.exports) {
     atrSMA, FLUSH_CFG, detectFlushes, latestFlushPattern,
     EXTREMO_CFG, extremeIndicators, extremeAt, detectExtremeEvents,
     detectSRZones, srConfluence, srTargetZone, topContextAt, confirmTop,
+    btiTrendSeries, btiAggregateCandles, btiRegime, btiScoreSetup, btiPlan,
+    btiSetupOutcome, btiTradeR, btiFindSetups, btiMetrics, btiBacktest,
   };
 }
