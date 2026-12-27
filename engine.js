@@ -951,24 +951,110 @@ function btiPlan(o) {
 // invalidação antes do toque na mesma vela cancela; SL antes do TP na mesma vela.
 function btiSetupOutcome(candles, setup) {
   const long = setup.dir === 'LONG';
-  let filled = false, fillIdx = null;
-  for (let j = setup.confirmIdx + 1; j < candles.length; j++) {
-    const k = candles[j];
-    if (!filled) {
-      const adverse = long ? k.low <= setup.stop : k.high >= setup.stop;
-      if (adverse) return { status: 'CANCELADO', exitPrice: setup.stop, exitTime: k.time, exitIdx: j, filled: false, fillIdx: null };
-      if (setup.validUntilTime != null && k.time > setup.validUntilTime) return { status: 'CANCELADO', exitPrice: null, exitTime: k.time, exitIdx: j, filled: false, fillIdx: null, reason: 'validade' };
-      const touched = long ? k.low <= setup.entry : k.high >= setup.entry;
-      if (touched) { filled = true; fillIdx = j; }
-      else continue;
+  const modeReq = setup.execMode || 'A';
+  let mode = modeReq;
+  if (mode === 'D') mode = setup.volRegime === 'EXPANSION' ? 'Bm' : 'B'; // adaptativo: volatilidade expandindo pede momentum; senão, estrutural
+  const gateBars = setup.gateBars || 36;
+  const provStop = setup.stop; // stop provisório (pré-gatilho) só p/ invalidação da hipótese
+  const confirmClose = setup.entry;
+  const indCache = { v: null };
+  const getInd = () => indCache.v || (indCache.v = extremeIndicators(candles));
+  const macdTurnAt = j => {
+    const h = getInd().macd.hist;
+    const a = h[j], b = j > 0 ? h[j - 1] : a;
+    if (a == null || b == null) return false;
+    return long ? a > b : a < b;
+  };
+  const breakNow = k => long
+    ? (setup.confirmHigh != null && k.close > setup.confirmHigh)
+    : (setup.confirmLow != null && k.close < setup.confirmLow);
+  const finalizePlan = (newEntry, j) => {
+    const atr = setup.atr || (getInd().atr[j] || setup.entry * 0.01);
+    const zone = setup.zoneTop != null ? { top: setup.zoneTop, bottom: setup.zoneBottom } : null;
+    const tzMid = setup.targetSrc === 'ZONA_OPOSTA' ? setup.srTargetMid : null;
+    const plan = btiPlan({ entry: newEntry, dir: setup.dir, zone, tzMid, atr, rr: setup.rrTarget || 2 });
+    return plan;
+  };
+  let filled = false, fillIdx = null, triggerIdx = null, triggerKind = null;
+  let entry = setup.entry, stop = setup.stop, target = setup.target, rrFinal = setup.rr;
+  let maePrePct = 0;
+  const trackPre = k => {
+    const adv = long ? (confirmClose - k.low) / confirmClose * 100 : (k.high - confirmClose) / confirmClose * 100;
+    if (adv > maePrePct) maePrePct = adv;
+  };
+  const base = { mode, modeReq, triggerKind, maePrePct: +maePrePct.toFixed(3) };
+  if (mode === 'A') {
+    filled = true; fillIdx = setup.confirmIdx; triggerIdx = setup.confirmIdx; triggerKind = 'IMEDIATO'; base.triggerKind = 'IMEDIATO';
+  } else {
+    const trigLevel = long ? setup.confirmHigh : setup.confirmLow;
+    let breakIdx = null;
+    for (let j = setup.confirmIdx + 1; j < candles.length; j++) {
+      const k = candles[j];
+      trackPre(k);
+      if (long ? k.low <= provStop : k.high >= provStop) {
+        return Object.assign({}, base, { status: 'CANCELADO', exitPrice: provStop, exitTime: k.time, exitIdx: j, filled: false, fillIdx: null, triggerIdx: null, entry, stop, target, rr: rrFinal, maeR: null, mfeR: null, reason: 'invalidação pré-gatilho' });
+      }
+      if (j - setup.confirmIdx > gateBars) {
+        return Object.assign({}, base, { status: 'CANCELADO', exitPrice: null, exitTime: k.time, exitIdx: j, filled: false, fillIdx: null, triggerIdx: null, entry, stop, target, rr: rrFinal, maeR: null, mfeR: null, reason: 'sem gatilho (validade de execução)' });
+      }
+      if (mode === 'C') {
+        if (breakIdx == null) {
+          if (breakNow(k)) breakIdx = j;
+          continue;
+        }
+        if (j - breakIdx > 24) {
+          return Object.assign({}, base, { status: 'CANCELADO', exitPrice: null, exitTime: k.time, exitIdx: j, filled: false, fillIdx: null, triggerIdx: null, entry, stop, target, rr: rrFinal, maeR: null, mfeR: null, reason: 'sem reteste' });
+        }
+        const touch = long ? k.low <= trigLevel : k.high >= trigLevel;
+        if (touch) {
+          const plan = finalizePlan(trigLevel, j);
+          entry = plan.entry; stop = plan.stop; target = plan.target; rrFinal = plan.rr;
+          triggerIdx = j; triggerKind = 'RETESTE'; filled = true; fillIdx = j;
+        }
+        if (filled) break;
+        continue;
+      }
+      let trig = false;
+      if (mode === 'B') trig = breakNow(k);
+      else if (mode === 'Bm') {
+        const e20 = getInd().ema20[j];
+        const cross = e20 != null && (long ? k.close > e20 : k.close < e20);
+        trig = cross && macdTurnAt(j);
+      }
+      if (trig) {
+        const plan = finalizePlan(k.close, j);
+        entry = plan.entry; stop = plan.stop; target = plan.target; rrFinal = plan.rr;
+        triggerIdx = j; triggerKind = mode === 'B' ? 'ESTRUTURAL' : 'MOMENTUM_EMA'; filled = true; fillIdx = j;
+        break;
+      }
     }
-    const slHit = long ? k.low <= setup.stop : k.high >= setup.stop;
-    const tpHit = long ? k.high >= setup.target : k.low <= setup.target;
-    if (slHit) return { status: 'PREJUIZO', exitPrice: setup.stop, exitTime: k.time, exitIdx: j, filled: true, fillIdx };
-    if (tpHit) return { status: 'LUCRO', exitPrice: setup.target, exitTime: k.time, exitIdx: j, filled: true, fillIdx };
+    if (!filled) {
+      return { status: 'EM_FORMACAO', exitPrice: null, exitTime: null, exitIdx: candles.length - 1, filled: false, fillIdx: null, triggerIdx: null, triggerKind: null, mode, modeReq, entry, stop, target, rr: rrFinal, maeR: null, mfeR: null, maePrePct: +maePrePct.toFixed(3) };
+    }
+    base.triggerKind = triggerKind; base.maePrePct = +maePrePct.toFixed(3);
   }
-  if (!filled) return { status: 'AGUARDANDO', exitPrice: null, exitTime: null, exitIdx: candles.length - 1, filled: false, fillIdx: null };
-  return { status: 'ATIVO', exitPrice: null, exitTime: null, exitIdx: candles.length - 1, filled: true, fillIdx };
+  // fase executada: MAE/MFE em R a partir do fill, SL antes do TP na mesma vela
+  const riskF = Math.abs(entry - stop) || 1;
+  let maeR = 0, mfeR = 0;
+  const track = k => {
+    if (long) {
+      maeR = Math.max(maeR, (entry - k.low) / riskF);
+      mfeR = Math.max(mfeR, (k.high - entry) / riskF);
+    } else {
+      maeR = Math.max(maeR, (k.high - entry) / riskF);
+      mfeR = Math.max(mfeR, (entry - k.low) / riskF);
+    }
+  };
+  const startScan = mode === 'C' ? fillIdx : fillIdx + 1; // B/Bm entram no fechamento do gatilho (range da vela é pré-entrada); C toca intrabar
+  for (let j = startScan; j < candles.length; j++) {
+    const k = candles[j];
+    track(k);
+    const slHit = long ? k.low <= stop : k.high >= stop;
+    const tpHit = long ? k.high >= target : k.low <= target;
+    if (slHit) return Object.assign({}, base, { status: 'PREJUIZO', exitPrice: stop, exitTime: k.time, exitIdx: j, filled: true, fillIdx, triggerIdx, entry, stop, target, rr: rrFinal, maeR: +maeR.toFixed(4), mfeR: +mfeR.toFixed(4) });
+    if (tpHit) return Object.assign({}, base, { status: 'LUCRO', exitPrice: target, exitTime: k.time, exitIdx: j, filled: true, fillIdx, triggerIdx, entry, stop, target, rr: rrFinal, maeR: +maeR.toFixed(4), mfeR: +mfeR.toFixed(4) });
+  }
+  return Object.assign({}, base, { status: 'ATIVO', exitPrice: null, exitTime: null, exitIdx: candles.length - 1, filled: true, fillIdx, triggerIdx, entry, stop, target, rr: rrFinal, maeR: +maeR.toFixed(4), mfeR: +mfeR.toFixed(4) });
 }
 
 // Retorno líquido em R (R = distância entrada->stop), descontando custo de
@@ -986,7 +1072,7 @@ function btiTradeR(setup, exitPrice, feePct) {
 // (Extremômetro+S/R -> confirmação de rejeição) + score contextual ≥ minScore
 // e sem bloqueios. opts: {trendsFn(idx)->{d1,h4,h1}, minScore, validityBars, rr, withOutcome}
 function btiFindSetups(candles, opts) {
-  const o = Object.assign({ minScore: 75, validityBars: 48, rr: 2, withOutcome: true, trendsFn: null }, opts || {});
+  const o = Object.assign({ minScore: 75, validityBars: 48, rr: 2, withOutcome: true, trendsFn: null, execMode: 'D', gateBars: 36 }, opts || {});
   const HH = 3600000;
   const ind = extremeIndicators(candles);
   const hist = ind.macd ? ind.macd.hist : [];
@@ -1064,6 +1150,10 @@ function btiFindSetups(candles, opts) {
     const setup = {
       dir: cand.dir, confirmIdx: i, time: c.time,
       entry: plan.entry, stop: plan.stop, target: plan.target, rr: plan.rr,
+      confirmHigh: cc.high, confirmLow: cc.low, confirmClose: c.close,
+      zoneTop: cand.conf.zone ? cand.conf.zone.top : null, zoneBottom: cand.conf.zone ? cand.conf.zone.bottom : null,
+      srTargetMid: tzArm ? tzArm.mid : null, atr: cand.atr || ind.atr[i] || null, rrTarget: o.rr,
+      execMode: o.execMode, gateBars: o.gateBars,
       riskPct: plan.riskPct, rewardPct: plan.rewardPct, targetSrc: plan.targetSrc,
       score: sc.score, band: sc.band, pros: sc.pros, cons: sc.cons, blockers: sc.blockers, tfAlign: sc.tfAlign,
       regime: reg ? reg.regime : 'RANGE', volRegime: reg ? reg.volRegime : 'NORMAL',
@@ -1091,7 +1181,7 @@ function btiFindSetups(candles, opts) {
 function btiMetrics(trades) {
   const list = (trades || []).filter(t => t && t.r != null);
   const n = list.length;
-  if (!n) return { n: 0, winrate: null, profitFactor: null, expectancyR: null, avgWinR: null, avgLossR: null, maxDdR: 0, sharpe: null, sortino: null, netR: 0 };
+  if (!n) return { n: 0, winrate: null, profitFactor: null, expectancyR: null, avgWinR: null, avgLossR: null, maxDdR: 0, maeRMean: null, maeRMedian: null, mfeRMean: null, sharpe: null, sortino: null, netR: 0 };
   const wins = list.filter(t => t.r > 0), losses = list.filter(t => t.r <= 0);
   const grossW = wins.reduce((a, t) => a + t.r, 0);
   const grossL = Math.abs(losses.reduce((a, t) => a + t.r, 0));
@@ -1102,12 +1192,17 @@ function btiMetrics(trades) {
   let eq = 0, peak = 0, maxDd = 0;
   list.forEach(t => { eq += t.r; peak = Math.max(peak, eq); maxDd = Math.min(maxDd, eq - peak); });
   const r3 = v => v == null ? null : +v.toFixed(3);
+  const maeList = list.filter(t => t.maeR != null).map(t => t.maeR).sort((x, y) => x - y);
+  const mfeList = list.filter(t => t.mfeR != null).map(t => t.mfeR);
+  const maeRMean = maeList.length ? maeList.reduce((x, y) => x + y, 0) / maeList.length : null;
+  const maeRMedian = maeList.length ? maeList[Math.floor(maeList.length / 2)] : null;
+  const mfeRMean = mfeList.length ? mfeList.reduce((x, y) => x + y, 0) / mfeList.length : null;
   return {
     n, winrate: +(wins.length / n * 100).toFixed(1),
     profitFactor: grossL > 0 ? r3(grossW / grossL) : (grossW > 0 ? 999 : 0),
     expectancyR: r3(mean), avgWinR: wins.length ? r3(grossW / wins.length) : null,
     avgLossR: losses.length ? r3(-grossL / losses.length) : null,
-    maxDdR: r3(maxDd), netR,
+    maxDdR: r3(maxDd), maeRMean: r3(maeRMean), maeRMedian: r3(maeRMedian), mfeRMean: r3(mfeRMean), netR,
     sharpe: sd > 0 ? r3(mean / sd) : null, sortino: downside > 0 ? r3(mean / downside) : null,
   };
 }
@@ -1141,6 +1236,18 @@ function btiBacktest(candles, opts) {
   };
 }
 
+
+// Comparação de timing: A imediato (legado), B estrutural, C reteste, D adaptativo.
+// Mesmos setups validados; muda só o gatilho de execução e o plano recai no gatilho.
+function btiCompareTiming(candles, opts) {
+  const out = {};
+  ['A', 'B', 'C', 'D'].forEach(m => {
+    const bt = btiBacktest(candles, Object.assign({}, opts || {}, { execMode: m }));
+    out[m] = { setups: bt.setups, trades: bt.trades, metrics: bt.metrics, calibration: bt.calibration };
+  });
+  return out;
+}
+
 // Exporta para testes em Node (inofensivo no navegador).
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
@@ -1151,6 +1258,6 @@ if (typeof module !== 'undefined' && module.exports) {
     EXTREMO_CFG, extremeIndicators, extremeAt, detectExtremeEvents,
     detectSRZones, srConfluence, srTargetZone, topContextAt, confirmTop,
     btiTrendSeries, btiAggregateCandles, btiRegime, btiScoreSetup, btiPlan,
-    btiSetupOutcome, btiTradeR, btiFindSetups, btiMetrics, btiBacktest,
+    btiSetupOutcome, btiTradeR, btiFindSetups, btiMetrics, btiBacktest, btiCompareTiming,
   };
 }
