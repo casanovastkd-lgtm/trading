@@ -321,3 +321,22 @@ body.chart-focus #chart { height: calc(100vh - 310px); min-height: 420px; }
 @media (prefers-reduced-motion: reduce) {
   * { animation-duration: .01ms !important; transition-duration: .01ms !important; }
 }
+
+/* ---- BTI: paineis de inteligencia ---- */
+.bti-mkt-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 9px 14px; margin-top: 10px; }
+.bti-mkt-grid div { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.bti-mkt-grid span { color: var(--muted); font-size: 10.5px; text-transform: uppercase; letter-spacing: .6px; }
+.bti-mkt-grid b { font-size: 13.5px; }
+.bti-opp-state { font-size: 19px; font-weight: 800; line-height: 1.25; margin: 6px 0 4px; color: var(--yellow); }
+.bti-opp-state.long { color: var(--green); }
+.bti-opp-state.short { color: var(--red); }
+.bti-opp-state.closed { color: var(--muted); }
+.bti-plan { display: flex; flex-direction: column; gap: 5px; margin-top: 10px; font-size: 13px; }
+.bti-plan div { display: flex; justify-content: space-between; gap: 10px; }
+.bti-plan span { color: var(--muted); }
+.bti-yellow { color: #F0B90B; }
+.bti-red { color: #f6465d; }
+.bti-green { color: #0ecb81; }
+.bti-tfalign { font-size: 12px; margin-bottom: 10px; color: var(--muted); }
+.bti-blockers { margin-top: 8px; font-size: 12px; color: #f6465d; white-space: pre-line; }
+.bti-blockers:empty { display: none; }

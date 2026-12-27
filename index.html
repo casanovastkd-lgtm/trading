@@ -3,9 +3,9 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Caçador de Extremos · BTC/USDT 1h — reversão por Extremômetro</title>
+  <title>BTC Trade Intelligence · BTC/USDT Perp — confluência e plano operacional</title>
   <meta name="description" content="Caçador de Extremos: BTC/USDT perpétuo 1h. O Extremômetro multi-indicador (RSI + Bollinger/z + stretch vs EMA20 + pernada + clímax + MACD + volume) detecta sobrecompra/sobrevenda extrema no fechamento e arma a reversão com escada, disjuntor e guardas. SMC visual de apoio, dados ao vivo da Binance, sem IA." />
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://unpkg.com https://cdnjs.cloudflare.com; style-src 'self' https://fonts.googleapis.com 'unsafe-inline'; font-src https://fonts.gstatic.com; connect-src https://fapi.binance.com https://api.binance.com https://data-api.binance.vision; img-src 'self' data:; object-src 'none'; base-uri 'self'" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://unpkg.com https://cdnjs.cloudflare.com; style-src 'self' https://fonts.googleapis.com 'unsafe-inline'; font-src https://fonts.gstatic.com; connect-src https://fapi.binance.com https://api.binance.com https://data-api.binance.vision wss://fstream.binance.com wss://stream.binance.com; img-src 'self' data:; object-src 'none'; base-uri 'self'" />
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230b0e11'/%3E%3Crect x='13' y='24' width='11' height='24' rx='2' fill='%230ecb81'/%3E%3Crect x='40' y='16' width='11' height='22' rx='2' fill='%23f6465d'/%3E%3C/svg%3E" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -32,8 +32,8 @@
         </svg>
       </div>
       <div>
-        <div class="brand-name">BTC <span>Institutional Vision</span></div>
-        <div class="brand-sub">CAÇADOR DE EXTREMOS · REVERSÃO 1H · BTC PERP</div>
+        <div class="brand-name">BTC <span>Trade Intelligence</span></div>
+        <div class="brand-sub">CONFLUÊNCIA MULTI-TF · PLANO ENTRADA/STOP/ALVO · BTC PERP</div>
       </div>
     </div>
 
@@ -98,7 +98,7 @@
       <div class="card chart-card" id="chartCard">
         <div class="chart-head">
           <div>
-            <div id="chartTitle" class="chart-title">BTC/USDT · 15m</div>
+            <div id="chartTitle" class="chart-title">BTC/USDT · 1h</div>
             <div id="chartCall" class="chart-call mono">🛡️ Auditor iniciando…</div>
           </div>
           <div class="chart-head-right">
@@ -125,6 +125,47 @@
     </section>
 
     <aside class="side">
+      <div class="card bti-market">
+        <div class="label">Status do mercado · BTCUSDT perp (Binance)</div>
+        <div class="bti-mkt-grid mono">
+          <div><span>Preço</span><b id="btiPrice">—</b></div>
+          <div><span>Variação 24h</span><b id="btiChg">—</b></div>
+          <div><span>Regime 1h</span><b id="btiRegime">—</b></div>
+          <div><span>Tendência</span><b id="btiTrend">—</b></div>
+          <div><span>Volatilidade</span><b id="btiVol">—</b></div>
+          <div><span>Conexão</span><b id="btiConn">REST</b></div>
+        </div>
+      </div>
+
+      <div class="card bti-opp">
+        <div class="label">Oportunidade atual</div>
+        <div id="btiOppState" class="bti-opp-state">AGUARDANDO OPORTUNIDADE — NÃO OPERAR</div>
+        <div id="btiOppSub" class="muted">Avaliando confluência no fechamento do 1h…</div>
+        <div class="score-track"><div id="btiScoreFill" class="score-fill"></div></div>
+        <div class="bti-plan mono">
+          <div><span>Score de confluência</span><b id="btiScore">—</b></div>
+          <div><span>Entrada (planejada)</span><b id="btiEntry" class="bti-yellow">—</b></div>
+          <div><span>Stop-loss</span><b id="btiStop" class="bti-red">—</b></div>
+          <div><span>Take-profit</span><b id="btiTarget" class="bti-green">—</b></div>
+          <div><span>Risco/retorno</span><b id="btiRR">—</b></div>
+          <div><span>Validade</span><b id="btiValid">—</b></div>
+        </div>
+      </div>
+
+      <div class="card">
+        <h3>Confluência</h3>
+        <div id="btiTfAlign" class="bti-tfalign mono">1D — · 4H — · 1H —</div>
+        <ul id="btiPros" class="reasons"></ul>
+        <ul id="btiCons" class="reasons"></ul>
+        <div id="btiBlockers" class="bti-blockers"></div>
+      </div>
+
+      <div class="card">
+        <h3>Resultados do sistema (backtest 1h)</h3>
+        <div id="btiStats" class="muted">Calculando sobre o histórico da Binance…</div>
+        <div id="btiCalib" class="muted"></div>
+      </div>
+
       <div class="card decision-card" id="decisionCard">
         <div class="label" style="margin-bottom:8px">🎯 CAÇADOR DE EXTREMOS · reversão contra o movimento (BTC perp 1h)</div>
         <div class="muted">Extremômetro multi-indicador (RSI + Bollinger/z + stretch vs EMA20 + pernada + clímax + MACD + volume): sobrecompra extrema → VENDA 📸 · sobrevenda extrema → COMPRA, só no fechamento do candle 1h.</div>
@@ -187,13 +228,12 @@
   </main>
 
   <footer class="footer">
-    ⚠️ Ferramenta educacional de análise técnica (SMC 100% em código, sem IA). Trading envolve risco de perda — nenhum modelo garante lucro.
-    Este app não executa ordens nem constitui recomendação financeira. Use o diário para validar o método com dados reais antes de operar.
+    ⚠️ BTC Trade Intelligence: ferramenta educacional de análise sobre dados públicos da Binance — não executa ordens, não usa chaves privadas e não é recomendação financeira. Sinais só são exibidos com score ≥75 e R:R ≥1,5, sem bloqueios; na ausência deles, o estado correto é AGUARDANDO.
   </footer>
 
   <div id="toasts" class="toasts"></div>
 
-  <script src="engine.js?v=20"></script>
-  <script src="app.js?v=20"></script>
+  <script src="engine.js?v=21"></script>
+  <script src="app.js?v=21"></script>
 </body>
 </html>

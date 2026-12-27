@@ -158,6 +158,20 @@ node --check engine.js && node --check app.js
 node -e "const {analyze}=require('./engine.js'); console.log('ok')"
 ```
 
+## 🧭 BTC Trade Intelligence (produto atual)
+
+O app foi reformulado: **BTC Trade Intelligence** — plataforma pessoal de
+inteligência operacional sobre o gráfico BTCUSDT perpétuo da Binance (tempo
+real via WebSocket), com motor de confluência multi-TF (1D/4H/1H) e regimes de
+mercado que só desenha o plano (linhas amarela=entrada, vermelha=stop,
+verde=alvo, com R:R e validade) quando existe sinal validado — fora isso, o
+estado é **AGUARDANDO OPORTUNIDADE — NÃO OPERAR**. O painel de resultados roda
+backtest ao vivo sobre as 1000 velas 1h reais carregadas (win rate, PF,
+expectancy em R, drawdown, calibração por faixa de score). Auditoria completa
+do motor anterior, arquitetura, debate técnico e limites: **[BTI.md](BTI.md)**.
+As seções abaixo descrevem o produto anterior (Extremômetro/Colheitadeira),
+cujo motor é reaproveitado pela camada BTI.
+
 ## 📈 Indicador Pine (TradingView)
 
 `pine/btc_institutional_vision.pine` leva a mesma lógica do app para o

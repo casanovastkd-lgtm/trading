@@ -28,7 +28,7 @@ const PREF_KEY = 'biv_prefs_v1', JR_KEY = 'biv_journal_v1';
 const state = {
   symbol: 'BTCUSDT', tf: COLH_TF, swing: SWING, limit: 300,
   overlays: { ob: true, fvg: true, liq: true, bos: true, ema: true, vwap: true, bb: true, ema20: true, flush: true, sr: true },
-  srZones: [],
+  srZones: [], btiEval: null, btiStats: null, btiClean: [], btiStatsKey: 0, btiTs: 0, ws: null, wsTf: null, wsTimer: null,
   cycleMargin: 200, colh: null, colhInfo: null,
   alertsOn: false, autoSec: VIGIL_SEC, loading: false,
   candles: [], result: null, results: {}, bySymbol: {}, multi: [], ticker: null,
@@ -300,6 +300,15 @@ function updateChart(res) {
     c.filter(k => k.liq).slice(-3).forEach(k =>
       addLine(k.liqLevel, k.liq === 1 ? 'rgba(14,203,129,0.65)' : 'rgba(246,70,93,0.65)', 'Liq', LS.Dotted, false));
   }
+  // BTI: plano validado no grafico — entrada AMARRELA, stop VERMELHO, alvo VERDE
+  if (state.btiEval && state.btiEval.setup && (state.btiEval.status === 'AGUARDANDO' || state.btiEval.status === 'ATIVO')) {
+    const s2 = state.btiEval.setup;
+    addLine(s2.entry, '#F0B90B', 'ENTRADA $' + fmtP(s2.entry), LS.Solid);
+    addLine(s2.stop, '#f6465d', 'STOP $' + fmtP(s2.stop), LS.Solid);
+    addLine(s2.target, '#0ecb81', 'ALVO $' + fmtP(s2.target), LS.Solid);
+    chip.textContent = `🎯 BTI ${s2.dir} ${state.btiEval.status === 'ATIVO' ? 'ATIVA' : 'aguardando entrada'} · entrada $${fmtP(s2.entry)} · R:R 1:${s2.rr.toFixed(2)} · score ${s2.score}`;
+    chip.className = 'chart-call mono on';
+  }
 
   const markers = [];
   if (state.overlays.bos) {
@@ -431,6 +440,194 @@ function drawTradeOverlay() {
     lab('DISJUNTOR', x0 + 10, (yTopR + yBotR) / 2, '#f6465d');
     lab('MÉDIO $' + fmtP(avg), x0 + 10, yEntry - 8, '#4db3ff');
   } catch (e) { /* o overlay nunca pode quebrar o terminal */ }
+}
+
+/* ---------------- BTC TRADE INTELLIGENCE (BTI) ---------------- */
+// Camada nova sobre o motor existente: regime + confluência multi-TF +
+// plano entrada/stop/alvo com ciclo de vida. Sem execução de ordens;
+// decisões sobre candles 1h FECHADOS (a vela em formação não redesenha sinais).
+const BTI_KEY = 'bti_journal_v1';
+function loadBtiJournal() {
+  let j = null;
+  try { j = JSON.parse(localStorage.getItem(BTI_KEY) || 'null'); } catch (e) {}
+  return Array.isArray(j) ? j : [];
+}
+function saveBtiJournal(j) { try { localStorage.setItem(BTI_KEY, JSON.stringify(j.slice(-100))); } catch (e) {} }
+function btiTrendNum(tf) {
+  const r = state.bySymbol && state.bySymbol.BTCUSDT && state.bySymbol.BTCUSDT[tf];
+  return r && r.trend === 'ALTA' ? 1 : r && r.trend === 'BAIXA' ? -1 : 0;
+}
+// Tendências históricas por timeframe agregado: mapa idx(1h) -> {d1,h4,h1} (-1/0/1)
+function btiTrendsFnFor(cs) {
+  const h1t = btiTrendSeries(cs);
+  const agg4 = btiAggregateCandles(cs, 4 * 3600000);
+  const agg1 = btiAggregateCandles(cs, 24 * 3600000);
+  const t4 = btiTrendSeries(agg4), t1d = btiTrendSeries(agg1);
+  const lastAt = (agg, arr, time) => {
+    let v = 0;
+    for (let i = 0; i < agg.length; i++) { if (agg[i].time <= time) v = arr[i]; else break; }
+    return v || 0;
+  };
+  return idx => {
+    const t = cs[idx] ? cs[idx].time : 0;
+    return { d1: lastAt(agg1, t1d, t), h4: lastAt(agg4, t4, t), h1: h1t[idx] || 0 };
+  };
+}
+async function updateBTI(refCandles) {
+  try {
+    // Histórico 1h de 1000 velas da Binance (cache de 5 min) p/ setups/backtest estáveis
+    if (!state.btiClean.length || Date.now() - state.btiTs > 5 * 60 * 1000) {
+      try {
+        const c = await fetchKlines('BTCUSDT', COLH_TF, 1000);
+        if (c && c.length > 120) state.btiClean = c;
+      } catch (e) {}
+      state.btiTs = Date.now();
+    }
+    const src = state.btiClean.length > 120 ? state.btiClean : (refCandles || []);
+    const cs = src.slice(0, -1); // só fechadas
+    if (cs.length < 120) { state.btiEval = null; return; }
+    const trendsFn = btiTrendsFnFor(cs);
+    const setups = btiFindSetups(cs, { trendsFn });
+    const last = setups.length ? setups[setups.length - 1] : null;
+    if (last) {
+      const journal = loadBtiJournal();
+      if (!journal.some(s2 => s2.time === last.time && s2.dir === last.dir)) {
+        journal.push(Object.assign({}, last));
+        saveBtiJournal(journal);
+        if (state.alertsOn) {
+          beep();
+          toast('🎯 BTI — sinal validado', `${last.dir} · score ${last.score} (${last.band}) · entrada $${fmtP(last.entry)} · stop $${fmtP(last.stop)} · alvo $${fmtP(last.target)} · R:R 1:${last.rr.toFixed(2)}`, last.dir === 'LONG' ? 'long' : 'short');
+        }
+      }
+    }
+    state.btiEval = last ? { setup: last, status: last.status } : null;
+    const key = cs[cs.length - 1].time;
+    if (key !== state.btiStatsKey) {
+      state.btiStats = btiBacktest(cs, { trendsFn });
+      state.btiStatsKey = key;
+    }
+    renderBTI();
+  } catch (e) { /* a camada BTI nunca pode quebrar o terminal */ }
+}
+function btiTrendWord(v) { return v > 0 ? 'ALTA' : v < 0 ? 'BAIXA' : 'NEUTRO'; }
+function renderBTI() {
+  try {
+    const set = (id, txt) => { const el = $(id); if (el) el.textContent = txt; };
+    const price = state.ticker && state.ticker.lastPrice != null ? state.ticker.lastPrice : (state.candles.length ? state.candles[state.candles.length - 1].close : null);
+    set('btiPrice', price != null ? '$' + fmtP(price) : '—');
+    const chg = state.ticker && state.ticker.priceChangePercent != null ? state.ticker.priceChangePercent : null;
+    set('btiChg', chg != null ? (chg >= 0 ? '+' : '') + chg.toFixed(2) + '%' : '—');
+    const cs = state.btiClean.length > 120 ? state.btiClean.slice(0, -1) : state.candles;
+    let regimeTxt = '—', volTxt = '—';
+    if (cs && cs.length > 60) {
+      const rg = btiRegime(cs, extremeIndicators(cs), cs.length - 1);
+      if (rg) { regimeTxt = rg.regime; volTxt = `${rg.volRegime} · ATR ${rg.atrPct != null ? rg.atrPct.toFixed(2) + '%' : '—'}`; }
+    }
+    set('btiRegime', regimeTxt);
+    set('btiVol', volTxt);
+    set('btiTrend', `1D ${btiTrendWord(btiTrendNum('1d'))} · 4H ${btiTrendWord(btiTrendNum('4h'))}`);
+    set('btiConn', state.wsTf ? 'WS ao vivo' : 'REST (polling)');
+    const stEl = $('btiOppState'), subEl = $('btiOppSub'), fillEl = $('btiScoreFill');
+    const prosEl = $('btiPros'), consEl = $('btiCons'), blkEl = $('btiBlockers'), tfEl = $('btiTfAlign');
+    const ev = state.btiEval;
+    if (!ev || !ev.setup) {
+      if (stEl) { stEl.textContent = 'AGUARDANDO OPORTUNIDADE — NÃO OPERAR'; stEl.className = 'bti-opp-state'; }
+      if (subEl) subEl.textContent = 'Nenhuma configuração validada (score ≥75, S/R PLENA/FORTE e sem bloqueios) no histórico recente.';
+      if (fillEl) fillEl.style.width = '0%';
+      set('btiScore', '—'); set('btiEntry', '—'); set('btiStop', '—'); set('btiTarget', '—'); set('btiRR', '—'); set('btiValid', '—');
+      if (prosEl) prosEl.innerHTML = '';
+      if (consEl) consEl.innerHTML = '';
+      if (blkEl) blkEl.textContent = '';
+    } else {
+      const s2 = ev.setup;
+      const statusTxt = { AGUARDANDO: 'AGUARDANDO ENTRADA', ATIVO: 'OPERAÇÃO ATIVA', LUCRO: 'ENCERRADA NO LUCRO (TP)', PREJUIZO: 'ENCERRADA NO PREJUÍZO (SL)', CANCELADO: 'SINAL CANCELADO' }[ev.status] || ev.status;
+      if (stEl) {
+        stEl.textContent = `${s2.dir} · ${statusTxt}`;
+        stEl.className = 'bti-opp-state ' + (ev.status === 'LUCRO' ? 'long' : (ev.status === 'PREJUIZO' || ev.status === 'CANCELADO') ? 'closed' : (s2.dir === 'LONG' ? 'long' : 'short'));
+      }
+      const lastT = cs && cs.length ? cs[cs.length - 1].time : s2.time;
+      const validTxt = ev.status === 'AGUARDANDO'
+        ? `${Math.max(0, Math.round((s2.validUntilTime - lastT) / 3600000))}h p/ tocar a entrada`
+        : ev.status === 'ATIVO' ? 'sem validade — aguarda TP/SL'
+        : 'encerrada em ' + (s2.exitTime ? new Date(s2.exitTime).toLocaleString('pt-BR') : '—');
+      if (subEl) subEl.textContent = `${s2.band} · regime ${s2.regime} · sinal em ${new Date(s2.time).toLocaleString('pt-BR')} · alvo pela ${s2.targetSrc === 'ZONA_OPOSTA' ? 'zona oposta' : 'múltiplo R'}`;
+      if (fillEl) fillEl.style.width = s2.score + '%';
+      set('btiScore', `${s2.score}/100 · ${s2.band}`);
+      set('btiEntry', '$' + fmtP(s2.entry));
+      set('btiStop', '$' + fmtP(s2.stop));
+      set('btiTarget', '$' + fmtP(s2.target));
+      set('btiRR', `1:${s2.rr.toFixed(2)} (risco ${s2.riskPct}% · alvo ${s2.rewardPct}%)`);
+      set('btiValid', validTxt);
+      if (prosEl) prosEl.innerHTML = (s2.pros || []).map(p => `<li class="ok"><span class="ic">✓</span>${p}</li>`).join('');
+      if (consEl) consEl.innerHTML = (s2.cons || []).map(p => `<li class="no"><span class="ic">✕</span>${p}</li>`).join('');
+      if (blkEl) blkEl.textContent = (s2.blockers || []).map(b => '🚫 ' + b).join('\n');
+    }
+    if (tfEl) {
+      const ta2 = ev && ev.setup ? ev.setup.tfAlign : null;
+      const mk = v => v > 0 ? 'alinhado ✓' : v < 0 ? 'contra ✕' : 'neutro ·';
+      tfEl.textContent = ta2 ? `Alinhamento — 1D ${mk(ta2.d1)} · 4H ${mk(ta2.h4)} · 1H ${mk(ta2.h1)}` : `1D ${btiTrendWord(btiTrendNum('1d'))} · 4H ${btiTrendWord(btiTrendNum('4h'))} · 1H ${btiTrendWord(btiTrendNum('1h'))}`;
+    }
+    const st = state.btiStats, stEl2 = $('btiStats'), calEl = $('btiCalib');
+    if (stEl2) {
+      stEl2.innerHTML = st && st.trades
+        ? `Operações fechadas: <b>${st.trades}</b> (de ${st.setups} sinais) · Win rate <b>${st.metrics.winrate}%</b> · PF <b>${st.metrics.profitFactor}</b><br>` +
+          `Expectancy <b>${st.metrics.expectancyR}R</b> · DD máx <b>${st.metrics.maxDdR}R</b> · Sharpe/trade ${st.metrics.sharpe} · buy&hold ${st.buyHoldPct}%<br>` +
+          `LONG ${st.byDir.LONG.n} ops (${st.byDir.LONG.winrate != null ? st.byDir.LONG.winrate + '%' : '—'}) · SHORT ${st.byDir.SHORT.n} ops (${st.byDir.SHORT.winrate != null ? st.byDir.SHORT.winrate + '%' : '—'})<br>` +
+          `<span class="muted">2ª metade (fora da 1ª): ${st.secondHalf.n} ops · expectancy ${st.secondHalf.expectancyR}R. Custos de 0,14% (round-trip+slippage) já descontados.</span>`
+        : 'Sem operações fechadas no histórico carregado — qualidade acima de quantidade.';
+    }
+    if (calEl) {
+      const cal = ev && st ? st.calibration[ev.setup.band] : null;
+      calEl.textContent = cal && cal.n >= 10
+        ? `Calibração histórica desta faixa (${ev.setup.band}): ${cal.winrate}% de acerto em ${cal.n} operações fechadas.`
+        : 'Calibração desta faixa: amostra histórica insuficiente ainda (score não é probabilidade).';
+    }
+    if (state.result && state.lwReady) { try { updateChart(state.result); } catch (e) {} }
+  } catch (e) { /* idem */ }
+}
+function startBTIWs() {
+  try {
+    const tf = state.tf;
+    if (state.ws && state.wsTf === tf) return;
+    if (state.ws) { try { state.ws.onclose = null; state.ws.close(); } catch (e) {} state.ws = null; }
+    if (state.wsTimer) { clearTimeout(state.wsTimer); state.wsTimer = null; }
+    if (typeof WebSocket === 'undefined') return;
+    const ws = new WebSocket(`wss://fstream.binance.com/ws/btcusdt@kline_${tf}`);
+    state.ws = ws; state.wsTf = tf;
+    const connEl = $('btiConn');
+    if (connEl) connEl.textContent = 'WS conectando…';
+    ws.onopen = () => { if (connEl) connEl.textContent = 'WS ao vivo'; };
+    ws.onmessage = ev => {
+      try {
+        const msg = JSON.parse(ev.data);
+        const k = msg && msg.k;
+        if (!k || msg.e !== 'kline' || state.tf !== tf || !state.lwReady) return;
+        const S = state.series;
+        const t = Math.round(k.t / 1000);
+        const bar = { time: t, open: +k.o, high: +k.h, low: +k.l, close: +k.c };
+        S.candle.update(bar);
+        if (S.vol) S.vol.update({ time: t, value: +k.v, color: k.c >= k.o ? 'rgba(14,203,129,0.45)' : 'rgba(246,70,93,0.45)' });
+        const pe = $('btiPrice'); if (pe) pe.textContent = '$' + fmtP(bar.close);
+        const hp = $('price'); if (hp) hp.textContent = fmtP(bar.close);
+      } catch (e) {}
+    };
+    ws.onerror = () => { try { ws.close(); } catch (e) {} };
+    ws.onclose = () => {
+      if (state.ws === ws) state.ws = null;
+      if (connEl) connEl.textContent = 'WS reconectando…';
+      if (!state.wsTimer) state.wsTimer = setTimeout(() => { state.wsTimer = null; state.wsTf = null; startBTIWs(); }, 3000);
+    };
+  } catch (e) {}
+}
+function hideLegacyBTI() {
+  const hide = el => {
+    if (!el) return;
+    const card = el.closest ? (el.closest('.card') || el) : el;
+    card.style.display = 'none';
+  };
+  ['decisionCard', 'verdictCard', 'boleta', 'multiBody', 'structList', 'jrList'].forEach(id => hide($(id)));
+  hide($('balance'));
+  document.querySelectorAll('.cycle-input, #auditorPill').forEach(el => { el.style.display = 'none'; });
 }
 
 /* ---------------- COLHEITADEIRA: estado, guardas, auditoria e diretivas ---------------- */
@@ -1280,6 +1477,8 @@ async function load() {
       : `🎯 Caçador de extremos em vigília${infoNow && infoNow.extreme ? ` · sobrecompra ${infoNow.extreme.scoreOB}/100 · sobrevenda ${infoNow.extreme.scoreOS}/100` : ''}${infoNow && infoNow.rsi != null ? ` · RSI 1h ${infoNow.rsi.toFixed(0)}` : ''} · decisões no fechamento do candle 1h · atualizado às ${new Date().toLocaleTimeString('pt-BR')}`;
     setStatus(baseStatus + (degraded ? ' · ⚠️ TF em tela indisponível — mostrando 1h' : ''));
     setConn(true);
+    startBTIWs();
+    updateBTI(ref1hNow && ref1hNow.candles);
   } catch (e) {
     state.failStreak = (state.failStreak || 0) + 1;
     const delaySec = Math.min(300, VIGIL_SEC * Math.pow(2, Math.min(state.failStreak - 1, 4)));
@@ -1400,6 +1599,7 @@ if (typeof window !== 'undefined') window.addEventListener('DOMContentLoaded', (
   // Failsafe: garante o início do ciclo do auditor mesmo se algo na UI falhar.
   setTimeout(() => { if (!state.result) load(); }, 4000);
   loadPrefs();
+  hideLegacyBTI();
   const prefs = state._prefs || {};
 
   if (prefs.balance != null) $('balance').value = prefs.balance;
@@ -1500,6 +1700,6 @@ if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
     loadColheita, saveColheita, activeColheitaCycle, colheitaCycle, confirmColheita, discardColheita,
     cycleAvg, cyclePnl, cycleFilledCount, nextDirective, ordersText, guardStatus, colheitaRatio, freshColhGuards,
-    renderVerdict, renderRisk, exportJournalCsv, state,
+    renderVerdict, renderRisk, exportJournalCsv, updateBTI, renderBTI, hideLegacyBTI, state,
   };
 }
