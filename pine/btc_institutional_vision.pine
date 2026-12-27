@@ -684,7 +684,7 @@ f_core() =>
     zb7 = nzones > 6 ? array.get(zBotF, 6) : na
     zt8 = nzones > 7 ? array.get(zTopF, 7) : na
     zb8 = nzones > 7 ? array.get(zBotF, 7) : na
-    [rsiNow, scoreOB, scoreOS, trigOB, trigOS,
+    [rsiV, scoreOB, scoreOS, trigOB, trigOS,
      gNow, dNow, ret24,
      candOn, candDirS, candCtx, candOn ? (candDirS < 0 ? candH : candL) : na, candC, candTime,
      newStage, stageDirS,
