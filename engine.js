@@ -1046,7 +1046,21 @@ function btiFindSetups(candles, opts) {
       ctxScore: cand.contextScore, extScore: cand.score,
       macdTurn, volMult, stretchPct: reg ? reg.stretchPct : 0, rr: plan.rr,
     });
-    if (sc.score < o.minScore || sc.blockers.length) { i++; continue; } // candidata segue viva até expirar
+    if (sc.score < o.minScore || sc.blockers.length) {
+      if (o.rejectedOut && !cand._rejLogged) {
+        cand._rejLogged = true;
+        o.rejectedOut.push({
+          dir: cand.dir, time: c.time, confirmIdx: i, entry: plan.entry, stop: plan.stop, target: plan.target,
+          rr: plan.rr, riskPct: plan.riskPct, rewardPct: plan.rewardPct, targetSrc: plan.targetSrc,
+          score: sc.score, band: sc.band, blockers: sc.blockers, pros: sc.pros, cons: sc.cons, tfAlign: sc.tfAlign,
+          regime: reg ? reg.regime : 'RANGE', volRegime: reg ? reg.volRegime : 'NORMAL',
+          srGrade: cand.conf.grade, ctxScore: cand.contextScore, extScore: cand.score,
+          confirmStrength: conf.strength, status: 'REJEITADO',
+          reason: sc.blockers.length ? sc.blockers[0] : `score ${sc.score} abaixo do mínimo ${o.minScore}`,
+        });
+      }
+      i++; continue;
+    } // candidata segue viva até expirar (rejeição registrada 1× por candidata)
     const setup = {
       dir: cand.dir, confirmIdx: i, time: c.time,
       entry: plan.entry, stop: plan.stop, target: plan.target, rr: plan.rr,

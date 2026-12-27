@@ -48,7 +48,7 @@
 
       <div class="clockbox">
         <div id="clock" class="mono">--:--:--</div>
-        <div class="clock-sub">Brasília · fecha 1h (decisão) em <span id="countdown" class="mono">--:--</span></div>
+        <div class="clock-sub">Brasília · fecha 1h (decisão) em <span id="countdown" class="mono">--:--</span> · <span id="btiUpdated">—</span></div>
       </div>
 
       <div class="conn"><span id="connDot" class="dot ok"></span><span id="connTxt">Binance</span></div>
@@ -141,6 +141,7 @@
         <div class="label">Oportunidade atual</div>
         <div id="btiOppState" class="bti-opp-state">AGUARDANDO OPORTUNIDADE — NÃO OPERAR</div>
         <div id="btiOppSub" class="muted">Avaliando confluência no fechamento do 1h…</div>
+        <div id="btiPipe" class="bti-pipe"></div>
         <div class="score-track"><div id="btiScoreFill" class="score-fill"></div></div>
         <div class="bti-plan mono">
           <div><span>Score de confluência</span><b id="btiScore">—</b></div>
@@ -164,6 +165,27 @@
         <h3>Resultados do sistema (backtest 1h)</h3>
         <div id="btiStats" class="muted">Calculando sobre o histórico da Binance…</div>
         <div id="btiCalib" class="muted"></div>
+      </div>
+
+      <div class="card bti-history-card">
+        <h3>Histórico operacional (paper trading)</h3>
+        <div class="bti-hist-filters" id="btiHistFilters">
+          <button class="btn-mini on" data-f="ALL">Todas</button>
+          <button class="btn-mini" data-f="LONG">LONG</button>
+          <button class="btn-mini" data-f="SHORT">SHORT</button>
+          <button class="btn-mini" data-f="LUCRO">Vencedoras</button>
+          <button class="btn-mini" data-f="PREJUIZO">Perdedoras</button>
+          <button class="btn-mini" data-f="CANCELADO">Canceladas</button>
+          <button class="btn-mini" data-f="REJEITADO">Rejeitadas</button>
+        </div>
+        <div id="btiHistStats" class="muted"></div>
+        <div class="bti-hist-wrap">
+          <table class="bti-hist">
+            <thead><tr><th>Data</th><th>Dir</th><th>Entrada</th><th>Stop</th><th>Alvo</th><th>Score</th><th>Regime</th><th>Estado</th><th>Motivo</th></tr></thead>
+            <tbody id="btiHistBody"></tbody>
+          </table>
+        </div>
+        <div id="btiHistEmpty" class="muted">Nenhum registro ainda. Validados, cancelados e rejeitados ficam registrados aqui.</div>
       </div>
 
       <div class="card decision-card" id="decisionCard">
@@ -233,7 +255,7 @@
 
   <div id="toasts" class="toasts"></div>
 
-  <script src="engine.js?v=21"></script>
-  <script src="app.js?v=21"></script>
+  <script src="engine.js?v=22"></script>
+  <script src="app.js?v=22"></script>
 </body>
 </html>

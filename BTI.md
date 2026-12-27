@@ -167,3 +167,30 @@ mudança de uma linha quando se quiser.
   da Binance; no sandbox/CI não há acesso à Binance, por isso não há números
   de backtest "de exemplo" neste documento — o painel Resultados os calcula
   localmente a partir dos dados reais.
+
+## 9. Reformulação total (v2) — o que mudou e por quê
+
+Auditoria visual da v1: glows decorativos, fileira de tiles redundantes com o
+painel de mercado, chip do gráfico disputando atenção com a decisão e BOS/CHoCH
+marcando o gráfico inteiro (poluição). A v2 reconstrói a experiência mantendo
+o motor quantitativo:
+
+- **Terminal limpo**: glows removidos, tiles ocultos, gráfico maior
+  (`min(68vh, 680px)`) e trilho lateral só com decisão → justificativa →
+  resultados → histórico. Hierarquia: gráfico > decisão > evidências > métricas.
+- **Decisão central única**: LONG / SHORT / WAIT com a sequência do setup
+  visível (CONTEXTO → REGIÃO S/R → GATILHO → CONFIRMAÇÃO → ENTRADA), cada etapa
+  com seu estado — sem sinal, as etapas param onde a cadeia quebrou.
+- **Camadas com relevância**: BOS/CHoCH só nas últimas 250 barras do gráfico;
+  OB/FVG já eram só os 5 mais recentes não mitigados; liquidez, 3 níveis.
+- **Dados com carimbo**: relógio de Brasília + countdown do fechamento 1h,
+  "atualizado HH:MM:SS" a cada tick do WebSocket, conexão WS/REST explícita.
+  Preço em tempo real (WS) é visual; decisões continuam só em candle fechado.
+- **Histórico operacional (paper)**: journal com validados, **cancelados** e
+  **rejeitados** (novo coletor `rejectedOut` no motor: tentativas confirmadas
+  barradas por score/bloqueios, uma por candidata, com motivo), filtros por
+  direção/estado e resumo paper (win/PF/expectancy/DD em R sobre os registros).
+  Nada é apresentado como conta real.
+- **Chip do gráfico determinístico da BTI**: sem sinal válido, lê
+  AGUARDANDO OPORTUNIDADE — NÃO OPERAR (não mais o texto legado).
+- **Resultados** ganham recorte por regime ao lado do LONG/SHORT.
