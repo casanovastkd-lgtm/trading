@@ -434,7 +434,7 @@ function drawTradeOverlay() {
 }
 
 /* ---------------- COLHEITADEIRA: estado, guardas, auditoria e diretivas ---------------- */
-function freshColhGuards() { return { rearmLong: true, rearmShort: true, cooldownUntil: 0, lastHandledEpoch: 0 }; }
+function freshColhGuards() { return { rearmLong: true, rearmShort: true, cooldownUntil: 0, lastHandledEpoch: 0, topCand: null }; }
 function loadColheita() {
   if (state.colh) return state.colh;
   let c = null;
@@ -544,6 +544,9 @@ function ordersText(cyc) {
     if (cyc.srStop != null) lines.push(`Stop estrutural da zona: $${fmtP(cyc.srStop)} (disjuntor ±${COLH.SL_PCT}% segue como stop de execução)`);
     if (cyc.srTarget) lines.push(`Alvo pela zona oposta: $${fmtP(cyc.srTarget.mid)} (saída continua no toque da EMA20)`);
   }
+  if (cyc.topExtreme != null) {
+    lines.push(`Ponto exato do movimento: $${fmtP(cyc.topExtreme)} · contexto ${cyc.contextScore}/100 · confirmação ${cyc.confirmStrength || '—'} (${cyc.confirmReason || ''})`);
+  }
   cyc.layers.forEach(l => {
     lines.push(`${l.name} · LIMITE ${side} ${l.qty.toFixed(3)} BTC @ $${fmtP(l.price)} (margem $${fmtP(l.margin)})`);
   });
@@ -600,6 +603,7 @@ function colheitaCycle(bySymbol, closedBySymbol, epochs, tickerPrice) {
       ret24: ret24h(closed1h.candles),
       flush: latestFlushPattern(closed1h.candles),
       extreme: _ex,
+      topCand: col.guards.topCand || null,
       sr: { zones: _zones, near: srConfluence(_zones, closed1h.meta.last_close, null, closed1h.meta.atr || 0) },
     };
   }
@@ -658,56 +662,118 @@ function colheitaCycle(bySymbol, closedBySymbol, epochs, tickerPrice) {
       closeColheitaCycle(cyc, 'TEMPO', price); cyc = null;
     }
   }
-  // Novo sinal (REESTRUTURADO): só no fechamento de candle 1h NOVO e apenas
-  // pelo EXTREMÔMETRO multi-indicador (score ≥70 + RSI extremo + stretch) —
-  // pegar o PICO e operar a REVERSÃO. O padrão flush/clímax entra como
-  // contexto registrado no ciclo, não como gatilho isolado.
+  // Novo sinal em DOIS ESTÁGIOS (correção dos gatilhos antecipados):
+  //  1) o EXTREMÔMETRO dispara -> CANDIDATO a topo/fundo (contexto + zona S/R);
+  //  2) o fechamento de CONFIRMAÇÃO (rejeição) -> arma o ciclo, ancorado no
+  //     fechamento da confirmação e com a extrema real do movimento registrada.
+  // Vender no primeiro extremo era vender no meio da pernada — cedo demais.
   if (!activeColheitaCycle() && advanced1h && closed1h) {
+    const g = col.guards;
+    const candlesC = closed1h.candles;
+    const lastIdx = candlesC.length - 1;
+    const lastC = candlesC[lastIdx];
     const ex = state.colhInfo.extreme;
-    let sig = null;
-    if (ex && ex.triggerOB) sig = { dir: 'SHORT', close: ex.close, rsi: ex.rsi, source: 'EXTREMO', score: ex.scoreOB, side: 'OB' };
-    else if (ex && ex.triggerOS) sig = { dir: 'LONG', close: ex.close, rsi: ex.rsi, source: 'EXTREMO', score: ex.scoreOS, side: 'OS' };
-    if (sig) {
-      const g = col.guards;
-      const _lc = closed1h.candles[closed1h.candles.length - 1];
-      const _atrNow = closed1h.meta.atr || sig.close * 0.003;
-      const _zonesNow = state.colhInfo.sr ? state.colhInfo.sr.zones : [];
-      const _conf = srConfluence(_zonesNow, sig.close, sig.dir, _atrNow, { lo: _lc.low, hi: _lc.high });
-      let blocked = null;
-      if (g.cooldownUntil > Date.now()) blocked = 'cooldown pós-disjuntor';
-      else if (todayPnlUsdt() / bancaUsdt() * 100 <= COLH.DAY_GUARD_PCT) blocked = 'guarda diária (−8%)';
-      else if (state.colhInfo.ret24 != null && Math.abs(state.colhInfo.ret24) > COLH.CASCADE_PCT) blocked = 'cascata 24h';
-      else if (sig.dir === 'LONG' && !g.rearmLong) blocked = 'histerese LONG';
-      else if (sig.dir === 'SHORT' && !g.rearmShort) blocked = 'histerese SHORT';
-      else if (_conf.grade !== 'PLENA' && _conf.grade !== 'FORTE') blocked = `sem confluência S/R (extrema a ${_conf.distAtr === Infinity ? '∞' : _conf.distAtr.toFixed(1)}×ATR da zona — exige PLENA/FORTE)`;
-      if (!blocked) {
-        const lad = buildLadder(sig.close, sig.dir, state.cycleMargin);
-        const lastClosed = closed1h.candles[closed1h.candles.length - 1];
-        const fp = state.colhInfo.flush;
-        const patMatch = fp && fp.fresh && ((sig.side === 'OB' && fp.dir === 'UP') || (sig.side === 'OS' && fp.dir === 'DOWN'));
-        const nc = {
-          key: `COLH|${sig.dir}|${lastClosed.time}`, symbol: 'BTCUSDT', tf: COLH_TF, dir: sig.dir,
-          source: 'EXTREMO', extremeScore: sig.score, extremeSide: sig.side,
-          pattern: patMatch ? { dir: fp.dir, kind: fp.kind || null, legPct: +fp.legPct.toFixed(2), flushPct: +fp.flushPct.toFixed(2), atrMult: +fp.atrMult.toFixed(1) } : null,
-          srZone: _conf.zone ? { top: _conf.zone.top, bottom: _conf.zone.bottom, mid: _conf.zone.mid, grade: _conf.grade, distAtr: +_conf.distAtr.toFixed(2), role: _conf.role, side: _conf.side } : null,
-          srStop: _conf.zone ? (sig.dir === 'SHORT' ? _conf.zone.top + 0.5 * _atrNow : _conf.zone.bottom - 0.5 * _atrNow) : null,
-          srTarget: (() => { const tz = srTargetZone(_zonesNow, sig.close, sig.dir); return tz ? { top: tz.top, bottom: tz.bottom, mid: tz.mid } : null; })(),
-          base: sig.close, baseTime: lastClosed.time, triggerRsi: sig.rsi,
-          marginTotal: state.cycleMargin, leverage: COLH.LEVERAGE,
-          layers: lad.layers, sl: lad.sl, fullAvg: lad.fullAvg, fullAvgPct: lad.fullAvgPct,
-          status: 'ARMED', outcome: null, trailActive: false, trailExtreme: null, trailAt: null,
-          createdAt: Date.now(), closedAt: null, closePrice: null, pnlUsdt: null,
-        };
-        col.cycles.push(nc);
-        if (col.cycles.length > 200) col.cycles = col.cycles.slice(-200);
-        saveColheita();
-        const msg = `🎯 EXTREMO de ${sig.side === 'OB' ? 'SOBRECOMPRA — VENDA' : 'SOBREVenda — COMPRA'} (score ${sig.score}/100) · RSI ${sig.rsi != null ? sig.rsi.toFixed(0) : '—'} · base $${fmtP(sig.close)} · disjuntor $${fmtP(lad.sl)}${_conf.zone ? ` · 🧱 confluência ${_conf.grade} c/ ${_conf.role} $${fmtP(_conf.zone.mid)}` : ''}${patMatch ? ' · 📸 padrão topo/fundo confirmado' : ''} — veja o FAÇA ISSO.`;
-        toast('🚜 COLHEITADEIRA — FAÇA ISSO', msg, sig.dir === 'LONG' ? 'long' : 'short');
-        if (state.alertsOn) { beep(); notifyBrowser('Colheitadeira — sinal ' + sig.dir, msg); }
-      } else {
-        state.colhInfo.blocked = blocked;
+    let trig = null;
+    if (ex && ex.triggerOB) trig = { dir: 'SHORT', side: 'OB', score: ex.scoreOB, rsi: ex.rsi };
+    else if (ex && ex.triggerOS) trig = { dir: 'LONG', side: 'OS', score: ex.scoreOS, rsi: ex.rsi };
+    const zonesNow = state.colhInfo.sr ? state.colhInfo.sr.zones : [];
+    const atrNow = closed1h.meta.atr || lastC.close * 0.003;
+
+    const guardReason = (dir) => { // guardas duras: prioridade de mensagem no estágio e checagem final na confirmação
+      if (g.cooldownUntil > Date.now()) return 'cooldown pós-disjuntor';
+      if (todayPnlUsdt() / bancaUsdt() * 100 <= COLH.DAY_GUARD_PCT) return 'guarda diária (−8%)';
+      if (state.colhInfo.ret24 != null && Math.abs(state.colhInfo.ret24) > COLH.CASCADE_PCT) return 'cascata 24h';
+      if (dir === 'LONG' && !g.rearmLong) return 'histerese LONG';
+      if (dir === 'SHORT' && !g.rearmShort) return 'histerese SHORT';
+      return null;
+    };
+    const stageCandidate = (t, idx) => {
+      const cnd = candlesC[idx];
+      const conf = srConfluence(zonesNow, cnd.close, t.dir, atrNow, { lo: cnd.low, hi: cnd.high });
+      if (conf.grade !== 'PLENA' && conf.grade !== 'FORTE') {
+        state.colhInfo.blocked = guardReason(t.dir) || `sem confluência S/R (extrema a ${conf.distAtr === Infinity ? '∞' : conf.distAtr.toFixed(1)}×ATR da zona — exige PLENA/FORTE)`;
+        g.topCand = null; saveColheita();
+        return false;
+      }
+      const announce = !g.topCand || g.topCand.dir !== t.dir;
+      const indC = extremeIndicators(candlesC);
+      const ctx = topContextAt(candlesC, indC, idx, t.dir, zonesNow);
+      const tz = srTargetZone(zonesNow, cnd.close, t.dir);
+      const fp = latestFlushPattern(candlesC.slice(0, idx + 1));
+      g.topCand = {
+        dir: t.dir, side: t.side, score: t.score, rsi: t.rsi,
+        time: cnd.time, open: cnd.open, high: cnd.high, low: cnd.low, close: cnd.close,
+        contextScore: ctx.score, context: ctx.items,
+        srZone: conf.zone ? { top: conf.zone.top, bottom: conf.zone.bottom, mid: conf.zone.mid, grade: conf.grade, distAtr: +conf.distAtr.toFixed(2), role: conf.role, side: conf.side } : null,
+        srStop: conf.zone ? (t.dir === 'SHORT' ? conf.zone.top + 0.5 * atrNow : conf.zone.bottom - 0.5 * atrNow) : null,
+        srTarget: tz ? { top: tz.top, bottom: tz.bottom, mid: tz.mid } : null,
+        pattern: fp && fp.fresh && ((t.side === 'OB' && fp.dir === 'UP') || (t.side === 'OS' && fp.dir === 'DOWN'))
+          ? { dir: fp.dir, kind: fp.kind || null, legPct: +fp.legPct.toFixed(2), flushPct: +fp.flushPct.toFixed(2), atrMult: +fp.atrMult.toFixed(1) } : null,
+      };
+      saveColheita();
+      const grStage = guardReason(t.dir);
+      if (grStage) state.colhInfo.blocked = grStage; // candidata viva; a confirmação reavalia a guarda
+      if (announce) {
+        toast(t.dir === 'SHORT' ? '🎯 TOPO EM FORMAÇÃO — aguardando confirmação' : '🎯 FUNDO EM FORMAÇÃO — aguardando confirmação',
+          `${t.dir === 'SHORT' ? 'Sobrecompra extrema' : 'Sobrevenda extrema'} (score ${t.score}/100) · contexto ${ctx.score}/100 · extrema $${fmtP(t.dir === 'SHORT' ? cnd.high : cnd.low)} — NÃO opera ainda: arma só no fechamento de rejeição.`, 'info');
+      }
+      return true;
+    };
+
+    let cand = g.topCand || null;
+    if (cand) { // expira: fora da janela de 300, velho demais ou flush já passou
+      const candIdx = candlesC.findIndex(k => k.time === cand.time);
+      const age = candIdx >= 0 ? lastIdx - candIdx : 999;
+      const retraced = cand.dir === 'SHORT' ? (cand.high - lastC.close) / cand.high * 100 : (lastC.close - cand.low) / cand.low * 100;
+      if (candIdx < 0 || age > 12 || retraced > 3.5) { g.topCand = null; cand = null; saveColheita(); }
+    }
+    if (trig && cand && trig.dir === cand.dir && (trig.dir === 'SHORT' ? lastC.high > cand.high : lastC.low < cand.low)) {
+      stageCandidate(trig, lastIdx); // topo ainda esticando: atualiza a extrema, NÃO vende cedo
+      trig = null; cand = g.topCand;
+    } else if (trig && cand && trig.dir !== cand.dir) {
+      g.topCand = null; cand = null; saveColheita(); // virou o outro extremo: relê o contexto
+    }
+    if (!cand && trig) { stageCandidate(trig, lastIdx); cand = g.topCand; }
+
+    if (cand && !activeColheitaCycle()) {
+      const candIdx = candlesC.findIndex(k => k.time === cand.time);
+      if (candIdx >= 0 && candIdx < lastIdx) {
+        const conf = confirmTop(cand, lastC, cand.dir);
+        if (conf.confirmed && (conf.strength === 'Forte' || cand.contextScore >= 50)) {
+          const blocked = guardReason(cand.dir);
+          if (!blocked) {
+            const tzArm = srTargetZone(zonesNow, lastC.close, cand.dir) || cand.srTarget; // alvo recalculado a partir da BASE real (fechamento da confirmação)
+            const lad = buildLadder(lastC.close, cand.dir, state.cycleMargin);
+            const nc = {
+              key: `COLH|${cand.dir}|${lastC.time}`, symbol: 'BTCUSDT', tf: COLH_TF, dir: cand.dir,
+              source: 'EXTREMO', extremeScore: cand.score, extremeSide: cand.side,
+              pattern: cand.pattern,
+              srZone: cand.srZone, srStop: cand.srStop, srTarget: tzArm,
+              topExtreme: cand.dir === 'SHORT' ? Math.max(cand.high, lastC.high) : Math.min(cand.low, lastC.low), topTime: cand.time, // extrema real: fakeout da confirmação também conta
+              contextScore: cand.contextScore, context: cand.context,
+              confirmStrength: conf.strength, confirmReason: conf.reason,
+              base: lastC.close, baseTime: lastC.time, triggerRsi: ex ? ex.rsi : cand.rsi,
+              marginTotal: state.cycleMargin, leverage: COLH.LEVERAGE,
+              layers: lad.layers, sl: lad.sl, fullAvg: lad.fullAvg, fullAvgPct: lad.fullAvgPct,
+              status: 'ARMED', outcome: null, trailActive: false, trailExtreme: null, trailAt: null,
+              createdAt: Date.now(), closedAt: null, closePrice: null, pnlUsdt: null,
+            };
+            col.cycles.push(nc);
+            if (col.cycles.length > 200) col.cycles = col.cycles.slice(-200);
+            g.topCand = null;
+            saveColheita();
+            const msg = `🎯 ${cand.dir} CONFIRMADO no ponto — extrema $${fmtP(nc.topExtreme)} · score ${cand.score}/100 · contexto ${cand.contextScore}/100 · confirmação ${conf.strength} (${conf.reason}) · base $${fmtP(nc.base)} · disjuntor $${fmtP(nc.sl)}${cand.srZone ? ` · 🧱 ${cand.srZone.grade} c/ ${cand.srZone.role} $${fmtP(cand.srZone.mid)}` : ''} — veja o FAÇA ISSO.`;
+            toast('🚜 COLHEITADEIRA — FAÇA ISSO', msg, cand.dir === 'LONG' ? 'long' : 'short');
+            if (state.alertsOn) { beep(); notifyBrowser('Colheitadeira — sinal ' + cand.dir + ' confirmado', msg); }
+          } else {
+            state.colhInfo.blocked = blocked; // candidato segue vivo p/ o próximo fechamento
+          }
+        } else if (conf.confirmed) {
+          state.colhInfo.blocked = `confirmação fraca, mas contexto ${cand.contextScore}/100 (<50) — aguardando rejeição forte`;
+        }
       }
     }
+    state.colhInfo.topCand = g.topCand || null;
   }
 }
 function confirmColheita() {
@@ -825,6 +891,11 @@ function renderVerdict() {
     renderReasons([
       { ok: true, label: `Origem: EXTREMO de ${cyc.extremeSide === 'OB' ? 'sobrecompra (venda 📸)' : cyc.extremeSide === 'OS' ? 'sobrevenda (compra)' : cyc.source || 'Colheitadeira'}`, pts: sc || null, max: sc ? 100 : null },
       { ok: true, label: `RSI do fechamento 1h: ${cyc.triggerRsi != null ? cyc.triggerRsi.toFixed(0) : '—'}` },
+      ...(cyc.contextScore != null ? [
+        { ok: cyc.contextScore >= 50, label: `Contexto do movimento: ${cyc.contextScore}/100 (divergência/sweep/clímax/pernada)` },
+        { ok: true, label: `Confirmação ${cyc.confirmStrength || '—'}: ${cyc.confirmReason || ''}` },
+        { ok: true, label: `Extrema exata do movimento: $${fmtP(cyc.topExtreme)}` },
+      ] : []),
       ...(cyc.srZone ? [
         { ok: cyc.srZone.grade === 'PLENA' || cyc.srZone.grade === 'FORTE', label: `Confluência ${cyc.srZone.grade} com ${cyc.srZone.role} $${fmtP(cyc.srZone.mid)} (extrema a ${cyc.srZone.distAtr}×ATR da banda)` },
         ...(cyc.srStop != null ? [{ ok: true, label: `Stop estrutural da zona: $${fmtP(cyc.srStop)} (disjuntor ±${COLH.SL_PCT}% é o de execução)` }] : []),
@@ -849,6 +920,17 @@ function renderVerdict() {
     $('verdictSub').textContent = 'Extremômetro coletando candles fechados de 1h…' + FIXED;
     setScore('–', '—', 0);
     renderReasons([]);
+    return;
+  }
+  const tc = state.colhInfo && state.colhInfo.topCand;
+  if (tc) {
+    card.classList.add(tc.dir === 'SHORT' ? 'is-short' : 'is-long');
+    $('verdictState').textContent = tc.dir === 'SHORT' ? 'TOPO EM FORMAÇÃO ⏳ — NÃO VENDE AINDA' : 'FUNDO EM FORMAÇÃO ⏳ — NÃO COMPRA AINDA';
+    $('verdictSub').textContent =
+      `extrema $${fmtP(tc.dir === 'SHORT' ? tc.high : tc.low)} · contexto ${tc.contextScore}/100 · arma ao fechar ${tc.dir === 'SHORT' ? 'abaixo de' : 'acima de'} $${fmtP(tc.close)} (rejeição) — o primeiro extremo não é o topo` +
+      (tc.srZone ? ` · 🧱 ${tc.srZone.grade} c/ ${tc.srZone.role} $${fmtP(tc.srZone.mid)}` : '') + FIXED;
+    setScore(tc.score, gradeOf(tc.score), tc.score);
+    renderReasons(tc.context && tc.context.length ? tc.context : []);
     return;
   }
   const domOB = ex.scoreOB >= ex.scoreOS;
@@ -958,6 +1040,7 @@ function renderAuditor() {
      ${info && info.rsi != null ? `<div class="dec-near mono">Último fechamento: RSI ${info.rsi.toFixed(0)} · fech. $${fmtP(info.close)} · BB $${fmtP(info.bbLower)}–$${fmtP(info.bbUpper)} · EMA20 $${fmtP(info.ema20)}${info.blocked ? ` · <b style="color:var(--yellow)">gatilho bloqueado: ${info.blocked}</b>` : ''}</div>` : ''}
      ${info && info.extreme ? `<div class="dec-near mono">🎯 Extremômetro: <b>SOBRECOMPRA ${info.extreme.scoreOB}/100</b> · SOBREVenda ${info.extreme.scoreOS}/100 · gatilho em 70 + RSI ${'≥75/≤25'}</div>` : ''}
      ${info && info.sr && info.sr.zones && info.sr.zones.length && info.close != null ? (() => { const zs = info.sr.zones; const ab = zs.filter(z => z.mid >= info.close).sort((a, b) => a.mid - b.mid)[0]; const be = zs.filter(z => z.mid < info.close).sort((a, b) => b.mid - a.mid)[0]; return `<div class="dec-near mono">🧱 Zonas S/R 1h: ${ab ? `<span style="color:var(--red)">R $${fmtP(ab.mid)}</span>` : ''}${ab && be ? ' · ' : ''}${be ? `<span style="color:var(--green)">S $${fmtP(be.mid)}</span>` : ''} — o extremo só arma a ≤1,5×ATR de uma zona (PLENA/FORTE)</div>`; })() : ''}
+     ${info && info.topCand ? `<div class="dec-near mono">🎯 ${info.topCand.dir === 'SHORT' ? 'Topo' : 'Fundo'} em formação: extrema $${fmtP(info.topCand.dir === 'SHORT' ? info.topCand.high : info.topCand.low)} · contexto ${info.topCand.contextScore}/100 — arma na confirmação (fechar ${info.topCand.dir === 'SHORT' ? 'abaixo de' : 'acima de'} $${fmtP(info.topCand.close)}), não no primeiro extremo</div>` : ''}
      ${info && info.flush ? `<div class="dec-near mono">📸 Contexto flush/clímax: ${info.flush.dir === 'UP' ? `<b>TOPO&FLUSH — VENDA</b>: euforia de ${info.flush.flushPct.toFixed(1)}% após pernada de ${info.flush.legPct.toFixed(1)}%` : `flush de capitulação ${info.flush.flushPct.toFixed(1)}% após pernada de ${info.flush.legPct.toFixed(1)}%`} há ${info.flush.age} candle(s) — estágio <b>${info.flush.stage}</b> (score ${info.flush.score}/100)</div>` : `<div class="dec-sub">📸 Nenhum topo/flush tipo foto nas últimas 30h — procurando pernada + clímax.</div>`}
      <div class="dec-sub">Métrica-mestra: colheitas : disjuntores = <b>${ratio.col} : ${ratio.dis}</b> (razão ${ratio.ratio} — a tese vive acima de 4:1). Quando disparar, o app mostra o <b>FAÇA ISSO</b> com preço e quantidade de cada camada; você posiciona uma vez e o auditor acompanha tudo.</div></div>`;
 }

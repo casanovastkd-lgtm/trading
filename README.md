@@ -66,7 +66,16 @@ mostra dados reais assim que você o abre, em qualquer dispositivo.
   delas (PLENA/FORTE ≤1,5×ATR) — o ciclo nasce com stop estrutural da zona e
   alvo na zona oposta, e o histórico marca só as entradas confluentes
   (VENDA/COMPRA); o card “Extremômetro” mostra os dois scores e os
-  componentes ao vivo. **Trocar o timeframe do gráfico não muda a
+  componentes ao vivo. **Em dois estágios** (nada de vender/comprar no
+  primeiro extremo): o disparo vira **candidata a topo/fundo**, com o
+  contexto da pernada calculado na hora (divergências de RSI/MACD,
+  varredura+rejeição na zona, candle de clímax, pernada de 36h). Se a
+  pernada esticar, a candidata acompanha a nova extrema; expira ao retrair
+  >3,5% ou após 12 candles. O ciclo **arma só no fechamento de confirmação**
+  (rejeição forte/fakeout — ou fraca com contexto ≥50), com a base no
+  fechamento da confirmação e a **extrema exata** do movimento na boleta;
+  até lá o veredito mostra “TOPO/FUNDO EM FORMAÇÃO — não opera ainda”, com
+  o gatilho exato do fechamento. **Trocar o timeframe do gráfico não muda a
   recomendação**: veredito, card do ciclo, boleta e calculadora são fixos no
   fechamento de 1h (outros TFs são só leitura visual do gráfico). A mecânica
   de execução segue a da COLHEITADEIRA:

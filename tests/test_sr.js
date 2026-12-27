@@ -54,12 +54,17 @@ ck('bloqueio registrado cita confluência', !!(A.state.colhInfo && A.state.colhI
 // --- App: COM retestes arma enriquecido ---
 reset();
 cs = leg(true);
-A.colheitaCycle({}, { BTCUSDT: { '1h': closedFrom(cs) } }, { 'BTCUSDT|1h': T0 }, cs.at(-1).close);
+{ const oC = cs.at(-1).close; cs.push({ time: T0 + H, open: oC, high: oC * 1.001, low: oC * 0.984, close: oC * 0.985, volume: 30 }); } // confirmação
+A.colheitaCycle({}, { BTCUSDT: { '1h': closedFrom(cs.slice(0, -1)) } }, { 'BTCUSDT|1h': T0 }, cs.at(-2).close); // estágio 1: clímax confluente
+ck('clímax confluente NÃO arma sozinho (candidato)', !A.activeColheitaCycle() && !!A.state.colhInfo.topCand);
+A.colheitaCycle({}, { BTCUSDT: { '1h': closedFrom(cs) } }, { 'BTCUSDT|1h': T0 + H }, cs.at(-1).close); // estágio 2: confirmação
 const cyc = A.activeColheitaCycle();
 ck('extremo confluente arma SHORT', !!cyc && cyc.dir === 'SHORT');
 ck('ciclo carrega zona + grau', !!(cyc && cyc.srZone && (cyc.srZone.grade === 'PLENA' || cyc.srZone.grade === 'FORTE')));
 ck('stop estrutural além da banda (SHORT acima do top)', !!(cyc && cyc.srStop != null && cyc.srStop > cyc.srZone.top));
 ck('alvo pela zona oposta registrado', !!(cyc && cyc.srTarget && cyc.srTarget.mid < cyc.base));
 ck('boleta copiável cita zona/stop/alvo', !!(cyc && /Zona de confluência/.test(A.ordersText(cyc)) && /Stop estrutural/.test(A.ordersText(cyc)) && /Alvo pela zona oposta/.test(A.ordersText(cyc))));
+ck('extrema exata + confirmação Forte no ciclo', !!(cyc && cyc.topExtreme === cs.at(-2).high && cyc.confirmStrength === 'Forte'));
+ck('contexto do movimento registrado', !!(cyc && cyc.contextScore != null && /contexto/.test(A.ordersText(cyc))));
 console.log(failures ? '\nFALHAS: ' + failures : '\nS/R: TODOS PASSARAM');
 process.exit(failures ? 1 : 0);

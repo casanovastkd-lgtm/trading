@@ -23,8 +23,8 @@ function legSeries(dir, end=T0, steep=0.0016){
     steps(32, steep, 12); steps(4, steep*2.2, 16); pull(6, 0.0025); steps(6, 0.0025, 16); pull(6, 0.0022); steps(5, 0.0028, 18);
   }
   for(let i=0;i<2;i++){ const o=p; p=o*(1+sgn*0.0005); push(o,o*1.001,o*0.999,p,18); }
-  if(dir==='SHORT') push(p,p*1.016,p*0.999,p*1.014,45);
-  else push(p,p*1.001,p*0.984,p*0.986,45);
+  if(dir==='SHORT'){ push(p,p*1.016,p*0.999,p*1.014,45); const o=p*1.014; push(o,o*1.001,o*0.984,o*0.985,30); }
+  else { push(p,p*1.001,p*0.984,p*0.986,45); const o=p*0.986; push(o,o*0.999,o*1.016,o*1.015,30); } // confirmação: rejeição forte
   cs.forEach((c,i)=>{ c.time = end - (cs.length-1-i)*H; });
   return cs;
 }
@@ -37,11 +37,16 @@ function flatSeries(end){
 }
 const K=(time,o,h,l,c)=>({time,open:o,high:h,low:l,close:c,volume:1});
 const EP = s => ({ 'BTCUSDT|1h': s });
+function runCycle(cs){ // dois estágios: clímax (penúltimo) -> confirmação (último)
+  A.colheitaCycle({}, {BTCUSDT:{'1h':closedFrom(cs.slice(0,-1))}}, EP(cs[cs.length-2].time), cs[cs.length-2].close);
+  A.colheitaCycle({}, {BTCUSDT:{'1h':closedFrom(cs)}}, EP(cs[cs.length-1].time), cs[cs.length-1].close);
+}
+
 
 // 1) Sobrecompra da foto -> VENDA armada pelo Extremômetro
 reset();
 let cs = legSeries('SHORT');
-A.colheitaCycle({}, {BTCUSDT:{'1h':closedFrom(cs)}}, EP(T0), cs[cs.length-1].close);
+runCycle(cs);
 let cyc = A.activeColheitaCycle();
 check('sobrecompra extrema arma SHORT', !!cyc && cyc.dir==='SHORT' && cyc.status==='ARMED');
 check('origem EXTREMO score>=70 lado OB', cyc && cyc.source==='EXTREMO' && cyc.extremeSide==='OB' && cyc.extremeScore>=70);
@@ -57,13 +62,15 @@ check('mesmo fechamento não rearma', A.loadColheita().cycles.length===1);
 // 3) Cascata bloqueia extremo mesmo com score alto
 reset();
 cs = legSeries('LONG', T0, 0.006);
-A.colheitaCycle({}, {BTCUSDT:{'1h':closedFrom(cs)}}, EP(T0), cs[cs.length-1].close);
-check('cascata 24h bloqueia', !A.activeColheitaCycle() && A.state.colhInfo.blocked==='cascata 24h');
+A.colheitaCycle({}, {BTCUSDT:{'1h':closedFrom(cs.slice(0,-1))}}, EP(cs[cs.length-2].time), cs[cs.length-2].close); // estágio no clímax
+check('cascata 24h bloqueia (guarda tem prioridade sobre o gate S/R)', !A.activeColheitaCycle() && A.state.colhInfo.blocked==='cascata 24h');
+A.colheitaCycle({}, {BTCUSDT:{'1h':closedFrom(cs)}}, EP(cs[cs.length-1].time), cs[cs.length-1].close); // confirmação sob cascata
+check('nem a confirmação arma sob cascata', !A.activeColheitaCycle());
 
 // 4) Confirmar -> fills -> toque EMA20 = COLHEITA (SHORT)
 reset();
 cs = legSeries('SHORT');
-A.colheitaCycle({}, {BTCUSDT:{'1h':closedFrom(cs)}}, EP(T0), cs[cs.length-1].close);
+runCycle(cs);
 A.confirmColheita();
 const B = A.activeColheitaCycle().base;
 let fr = { meta:{last_close:B*1.005, ema20:B*1.03}, candles:[
@@ -80,17 +87,19 @@ check('toque EMA20 fecha COLHEITA', done.outcome==='COLHEITA' && done.pnlUsdt>0)
 check('histerese SHORT bloqueada após encerrar', A.loadColheita().guards.rearmShort===false);
 
 // 5) Novo extremo SHORT bloqueado até o RSI voltar a ≤60
-cs = legSeries('SHORT', T0+H);
-A.colheitaCycle({}, {BTCUSDT:{'1h':closedFrom(cs)}}, EP(T0+H), cs[cs.length-1].close);
+cs = legSeries('SHORT', T0+2*H); // clímax em T0+H, confirmação em T0+2H (épocas > bloco anterior)
+A.colheitaCycle({}, {BTCUSDT:{'1h':closedFrom(cs.slice(0,-1))}}, EP(cs[cs.length-2].time), cs[cs.length-2].close); // estágio: candidata
+{ const oM = cs[cs.length-2].close; cs[cs.length-1] = { time: T0+2*H, open: oM, high: oM*1.001, low: oM*0.990, close: oM*0.992, volume: 30 }; } // confirmação branda: Forte mas RSI >60 (a forte derrubaria o RSI a ≤60 e rearmaria sozinha)
+A.colheitaCycle({}, {BTCUSDT:{'1h':closedFrom(cs)}}, EP(T0+2*H), cs[cs.length-1].close);
 check('extremo repetido bloqueado por histerese', !A.activeColheitaCycle() && A.state.colhInfo.blocked==='histerese SHORT');
-const fl = flatSeries(T0+2*H);
-A.colheitaCycle({}, {BTCUSDT:{'1h':closedFrom(fl)}}, EP(T0+2*H), fl[fl.length-1].close);
+const fl = flatSeries(T0+3*H);
+A.colheitaCycle({}, {BTCUSDT:{'1h':closedFrom(fl)}}, EP(T0+3*H), fl[fl.length-1].close);
 check('RSI voltou a ≤60 -> SHORT rearmada', A.loadColheita().guards.rearmShort===true);
 
 // 6) Sobrevenda -> COMPRA; disjuntor + cooldown
 reset();
 cs = legSeries('LONG');
-A.colheitaCycle({}, {BTCUSDT:{'1h':closedFrom(cs)}}, EP(T0), cs[cs.length-1].close);
+runCycle(cs);
 A.confirmColheita();
 const BL = A.activeColheitaCycle().base;
 fr = { meta:{last_close:BL, ema20:BL*0.95}, candles:[ K(T0+H, BL, BL*1.001, BL*0.999, BL) ] };
@@ -104,7 +113,7 @@ check('guardStatus reflete cooldown+histerese LONG', gs[0].ok===false && gs[3].o
 // 7) Overshoot SHORT: trailing ativa, cancela pendentes, realiza no recuo
 reset();
 cs = legSeries('SHORT');
-A.colheitaCycle({}, {BTCUSDT:{'1h':closedFrom(cs)}}, EP(T0), cs[cs.length-1].close);
+runCycle(cs);
 A.confirmColheita();
 const BT = A.activeColheitaCycle().base;
 fr = { meta:{last_close:BT*0.987, ema20:BT*0.97}, candles:[ K(T0+H, BT, BT*1.001, BT*0.999, BT) ] };
@@ -119,7 +128,7 @@ check('bounce realiza em TRAILING', done.outcome==='TRAILING' && done.pnlUsdt>0)
 // 8) Time stop 72h (LONG)
 reset();
 cs = legSeries('LONG');
-A.colheitaCycle({}, {BTCUSDT:{'1h':closedFrom(cs)}}, EP(T0), cs[cs.length-1].close);
+runCycle(cs);
 A.confirmColheita();
 cyc = A.activeColheitaCycle(); cyc.baseTime = Date.now() - 80*H;
 const B8 = cyc.base;
