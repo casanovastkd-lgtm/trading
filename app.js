@@ -301,13 +301,20 @@ function updateChart(res) {
       addLine(k.liqLevel, k.liq === 1 ? 'rgba(14,203,129,0.65)' : 'rgba(246,70,93,0.65)', 'Liq', LS.Dotted, false));
   }
   // BTI: plano validado no grafico — entrada AMARRELA, stop VERMELHO, alvo VERDE
-  if (state.btiEval && state.btiEval.setup && (state.btiEval.status === 'AGUARDANDO' || state.btiEval.status === 'ATIVO')) {
+  if (state.btiEval && state.btiEval.setup && state.btiEval.status === 'ATIVO') {
     const s2 = state.btiEval.setup;
     addLine(s2.entry, '#F0B90B', 'ENTRADA $' + fmtP(s2.entry), LS.Solid);
     addLine(s2.stop, '#f6465d', 'STOP $' + fmtP(s2.stop), LS.Solid);
     addLine(s2.target, '#0ecb81', 'ALVO $' + fmtP(s2.target), LS.Solid);
-    chip.textContent = `🎯 BTI ${s2.dir} ${state.btiEval.status === 'ATIVO' ? 'ATIVA' : 'aguardando entrada'} · entrada $${fmtP(s2.entry)} · R:R 1:${s2.rr.toFixed(2)} · score ${s2.score}`;
+    chip.textContent = `🎯 BTI ${s2.dir} ATIVA (gatilho ${s2.triggerKind || '—'}) · entrada $${fmtP(s2.entry)} · R:R 1:${s2.rr.toFixed(2)} · score ${s2.score}`;
     chip.className = 'chart-call mono on';
+  } else if (state.btiEval && state.btiEval.setup && state.btiEval.status === 'EM_FORMACAO') {
+    // zona de interesse preliminar (NÃO é entrada): tracejado cinza, sem linha amarela
+    const s2 = state.btiEval.setup;
+    if (s2.zoneTop != null) addLine(s2.zoneTop, 'rgba(148,163,184,0.85)', 'ZONA $' + fmtP(s2.zoneTop), LS.Dashed, false);
+    if (s2.zoneBottom != null) addLine(s2.zoneBottom, 'rgba(148,163,184,0.85)', 'ZONA $' + fmtP(s2.zoneBottom), LS.Dashed, false);
+    chip.textContent = `setup em formação ${s2.dir} — aguardando gatilho de execução (sem entrada liberada) · score ${s2.score}`;
+    chip.className = 'chart-call mono';
   }
 
   const markers = [];
@@ -513,6 +520,7 @@ async function updateBTI(refCandles) {
     const key = cs[cs.length - 1].time;
     if (key !== state.btiStatsKey) {
       state.btiStats = btiBacktest(cs, { trendsFn });
+      state.btiCompare = btiCompareTiming(cs, { trendsFn });
       state.btiStatsKey = key;
     }
     renderBTI();
@@ -550,17 +558,18 @@ function renderBTI() {
       if (blkEl) blkEl.textContent = '';
     } else {
       const s2 = ev.setup;
-      const statusTxt = { AGUARDANDO: 'AGUARDANDO ENTRADA', ATIVO: 'OPERAÇÃO ATIVA', LUCRO: 'ENCERRADA NO LUCRO (TP)', PREJUIZO: 'ENCERRADA NO PREJUÍZO (SL)', CANCELADO: 'SINAL CANCELADO' }[ev.status] || ev.status;
+      const statusTxt = { AGUARDANDO: 'AGUARDANDO ENTRADA', EM_FORMACAO: 'EM FORMAÇÃO — AGUARDANDO GATILHO', ATIVO: 'ENTRADA VALIDADA · ATIVA', LUCRO: 'ENCERRADA NO LUCRO (TP)', PREJUIZO: 'ENCERRADA NO PREJUÍZO (SL)', CANCELADO: 'SINAL CANCELADO' }[ev.status] || ev.status;
       if (stEl) {
         stEl.textContent = `${s2.dir} · ${statusTxt}`;
-        stEl.className = 'bti-opp-state ' + (ev.status === 'LUCRO' ? 'long' : (ev.status === 'PREJUIZO' || ev.status === 'CANCELADO') ? 'closed' : (s2.dir === 'LONG' ? 'long' : 'short'));
+        stEl.className = 'bti-opp-state ' + (ev.status === 'LUCRO' ? 'long' : (ev.status === 'PREJUIZO' || ev.status === 'CANCELADO') ? 'closed' : ev.status === 'EM_FORMACAO' ? '' : (s2.dir === 'LONG' ? 'long' : 'short'));
       }
       const lastT = cs && cs.length ? cs[cs.length - 1].time : s2.time;
-      const validTxt = ev.status === 'AGUARDANDO'
-        ? `${Math.max(0, Math.round((s2.validUntilTime - lastT) / 3600000))}h p/ tocar a entrada`
+      const validTxt = ev.status === 'EM_FORMACAO'
+        ? `${Math.max(0, Math.round(((s2.time + (s2.gateBars || 36) * 3600000) - lastT) / 3600000))}h p/ o gatilho de execução`
         : ev.status === 'ATIVO' ? 'sem validade — aguarda TP/SL'
+        : ev.status === 'AGUARDANDO' ? `${Math.max(0, Math.round((s2.validUntilTime - lastT) / 3600000))}h p/ tocar a entrada`
         : 'encerrada em ' + (s2.exitTime ? new Date(s2.exitTime).toLocaleString('pt-BR') : '—');
-      if (subEl) subEl.textContent = `${s2.band} · regime ${s2.regime} · sinal em ${new Date(s2.time).toLocaleString('pt-BR')} · alvo pela ${s2.targetSrc === 'ZONA_OPOSTA' ? 'zona oposta' : 'múltiplo R'}`;
+      if (subEl) subEl.textContent = `${s2.band} · regime ${s2.regime} · sinal em ${new Date(s2.time).toLocaleString('pt-BR')} · alvo pela ${s2.targetSrc === 'ZONA_OPOSTA' ? 'zona oposta' : 'múltiplo R'}` + (ev.status === 'EM_FORMACAO' ? ' · plano provisório — recalcula no gatilho' : s2.triggerKind ? ` · gatilho ${s2.triggerKind} (modo ${s2.mode || s2.execMode || '—'})` : '');
       if (fillEl) fillEl.style.width = s2.score + '%';
       set('btiScore', `${s2.score}/100 · ${s2.band}`);
       set('btiEntry', '$' + fmtP(s2.entry));
@@ -580,13 +589,15 @@ function renderBTI() {
     const pipeEl = $('btiPipe');
     if (pipeEl) {
       const s3 = ev && ev.setup;
+      const execDone = s3 && (ev.status === 'ATIVO' || ev.status === 'LUCRO' || ev.status === 'PREJUIZO');
       const steps = s3 ? [
         ['CONTEXTO', true, s3.regime],
         ['REGIÃO S/R', true, s3.srGrade],
         ['GATILHO', s3.extScore >= 70, s3.extScore + '/100'],
         ['CONFIRMAÇÃO', true, s3.confirmStrength || 'rejeição'],
-        ['ENTRADA', ev.status !== 'AGUARDANDO', ev.status === 'AGUARDANDO' ? 'aguardando toque' : ev.status],
-      ] : [['CONTEXTO', true, regimeTxt], ['REGIÃO S/R', false, '—'], ['GATILHO', false, '—'], ['CONFIRMAÇÃO', false, '—'], ['ENTRADA', false, '—']];
+        ['EXECUÇÃO', execDone, ev.status === 'EM_FORMACAO' ? 'aguardando gatilho' : (s3.triggerKind || ev.status)],
+        ['ENTRADA', execDone, execDone ? ('$' + fmtP(s3.entry)) : '—'],
+      ] : [['CONTEXTO', true, regimeTxt], ['REGIÃO S/R', false, '—'], ['GATILHO', false, '—'], ['CONFIRMAÇÃO', false, '—'], ['EXECUÇÃO', false, '—'], ['ENTRADA', false, '—']];
       pipeEl.innerHTML = steps.map((st2, ix) => `<span class="bti-pipe-step ${st2[1] ? 'done' : ''}">${ix + 1}. ${st2[0]}<small>${st2[2]}</small></span>`).join('<span class="bti-pipe-arrow">→</span>');
     }
     const st = state.btiStats, stEl2 = $('btiStats'), calEl = $('btiCalib');
@@ -596,6 +607,7 @@ function renderBTI() {
           `Expectancy <b>${st.metrics.expectancyR}R</b> · DD máx <b>${st.metrics.maxDdR}R</b> · Sharpe/trade ${st.metrics.sharpe} · buy&hold ${st.buyHoldPct}%<br>` +
           `LONG ${st.byDir.LONG.n} ops (${st.byDir.LONG.winrate != null ? st.byDir.LONG.winrate + '%' : '—'}) · SHORT ${st.byDir.SHORT.n} ops (${st.byDir.SHORT.winrate != null ? st.byDir.SHORT.winrate + '%' : '—'})<br>` +
           `${Object.entries(st.byRegime || {}).map(([r2, m2]) => `${r2}: ${m2.n} ops · expectancy ${m2.expectancyR}R`).join(' · ')}<br>` +
+          (state.btiCompare ? `Timing A→D: ops ${state.btiCompare.A.trades}→${state.btiCompare.D.trades} · expectancy ${state.btiCompare.A.metrics.expectancyR}R→${state.btiCompare.D.metrics.expectancyR}R · MAE médio ${state.btiCompare.A.metrics.maeRMean}R→${state.btiCompare.D.metrics.maeRMean}R · PF ${state.btiCompare.A.metrics.profitFactor}→${state.btiCompare.D.metrics.profitFactor}<br>` : '') +
           `<span class="muted">2ª metade (fora da 1ª): ${st.secondHalf.n} ops · expectancy ${st.secondHalf.expectancyR}R. Custos de 0,14% (round-trip+slippage) já descontados.</span>`
         : 'Sem operações fechadas no histórico carregado — qualidade acima de quantidade.';
     }
@@ -609,7 +621,7 @@ function renderBTI() {
     const chipEl = $('chartCall');
     if (chipEl) {
       if (!ev || !ev.setup) { chipEl.textContent = 'AGUARDANDO OPORTUNIDADE — NÃO OPERAR'; chipEl.className = 'chart-call mono'; }
-      else if (ev.status !== 'AGUARDANDO' && ev.status !== 'ATIVO') { chipEl.textContent = `🎯 BTI ${ev.setup.dir} · ${ev.status} · score ${ev.setup.score}`; chipEl.className = 'chart-call mono'; }
+      else if (ev.status === 'LUCRO' || ev.status === 'PREJUIZO' || ev.status === 'CANCELADO') { chipEl.textContent = `🎯 BTI ${ev.setup.dir} · ${ev.status} · score ${ev.setup.score}`; chipEl.className = 'chart-call mono'; }
     }
     renderBTIHistory();
   } catch (e) { /* idem */ }

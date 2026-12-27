@@ -194,3 +194,85 @@ o motor quantitativo:
 - **Chip do gráfico determinístico da BTI**: sem sinal válido, lê
   AGUARDANDO OPORTUNIDADE — NÃO OPERAR (não mais o texto legado).
 - **Resultados** ganham recorte por regime ao lado do LONG/SHORT.
+
+## 10. Timing: separação previsão × execução (v23) — diagnóstico e correção das entradas prematuras
+
+**O problema (diagnóstico estrutural).** No fluxo anterior, três coisas estavam fundidas numa
+única etapa: (1) o Extremômetro/score **previa** uma reversão em zona de exaustão; (2) o candle de
+"confirmação" (rejeição wick + close na direção oposta à do movimento) era aceito como prova de
+reversão; (3) a entrada era liberada **no fechamento desse mesmo candle**. O defeito: rejeição
+relativa ao candle de clímax **não é** reversão — é apenas "não fez nova máxima neste candle".
+Em contexto de tendência forte (ex.: SHORT sinalizado com BTC ainda subindo), o preço pode
+continuar subindo consideravelmente após o sinal e só cair depois: quem entrou na confirmação
+cruzou o stop ou sofreu MAE grande no caminho. Simétrico para LONGs em fundos.
+
+**Correção estrutural (separação obrigatória).** Agora o software tem duas camadas distintas:
+
+1. **Identificação da oportunidade** (hipótese em zona): Extremômetro + score de confluência +
+   candle de rejeição em zona S/R forte/plena. Isso produz `SETUP EM FORMAÇÃO` — **sem linha
+   amarela de entrada** (apenas a zona preliminar tracejada cinza no gráfico).
+2. **Confirmação de execução** (gatilho): o preço precisa **demonstrar** a reversão romp tensão
+   da estrutura usando o candle de confirmação como referência — sem operar na previsão.
+
+**Estados do ciclo de vida (v23):**
+
+| Estado | Significado |
+|---|---|
+| `OBSERVANDO` | sem setup candidato validado (painel "AGUARDANDO OPORTUNIDADE") |
+| `SETUP EM FORMAÇÃO` (`EM_FORMACAO`) | hipótese em zona S/R; plano provisório; **não operável** |
+| `CONFIRMAÇÃO` | gatilho de execução satisfeito aguardando o preenchimento (reteste no modo C) |
+| `ENTRADA VALIDADA` (`ATIVO`) | entrada executada; plano recalculado no gatilho; linha amarela |
+| `CANCELADO` | invalidação pré-gatilho, expiração sem gatilho ou setup vencido sem toque |
+
+**Mecanismos de execução comparados (backtest A×B×C×D, painel de resultados):**
+
+- **A (legado/imediato):** entrada no fechamento do candle de confirmação (comportamento v21/v22).
+- **B (estrutural):** SHORT só após candle fechar **abaixo da mínima** do candle de confirmação
+  (LONG simétrico: fecha acima da máxima) — MSS/CHoCH mínimo de 1 candle.
+- **Bm (momentum):** close cruza a EMA20 na direção da troca + histograma MACD virando a favor.
+- **C (reteste):** após o rompimento estrutural de B, entrada no reteste do nível do gatilho
+  (janela de 24 candles); melhor preço, mais cancelamentos pré-preenchimento.
+- **D (adaptativo, padrão):** volatilidade em EXPANSION → Bm (já está se movendo); demais
+  regimes → B. Nenhum modo trata sinal isolado (RSI extremo, divergência, toque em banda) como
+  entrada confirmada — esses fatores só *formam a hipótese*, nunca disparam sozinhos.
+
+**Saúde pré-gatilho:** enquanto o gatilho não vem, o setup é monitorado: se o preço cruza a
+**invalidação provisória** (stop estrutural da zona) antes do gatilho → `CANCELADO` por
+invalidação pré-gatilho (a hipótese morreu; não se persegue). Se a janela de execução (36
+candles padrão) expira sem gatilho → `CANCELADO` ("sem gatilho"). A excursão adversa
+pré-gatilho é registrada (`maePrePct`) — é exatamente o custo de "entrar cedo" que o modo A pagaria.
+
+**Recálculo do plano no gatilho:** entrada = fechamento do gatilho (B/Bm) ou nível retestado (C);
+stop = além da zona + margem de ATR (mín. 0,75×ATR); alvo = zona oposta se dar RR ≥ 1,5, senão
+múltiplo R configurado. Nada do plano provisório é reutilizado cegamente.
+
+**Métricas de timing por operação:** `maeR`/`mfeR` (excursões adversa/favorável em R),
+`maePrePct`, `triggerKind`, tempos de entrada/saída. Agregados no painel e no comparador
+A→D (nº de operações, expectancy, MAE médio, PF) sobre **os mesmos setups validados** — só o
+gatilho muda, portanto a comparação isola o efeito do timing.
+
+**Resultados (evidência):**
+
+- Suíte `test_bti.js`: ciclo de vida por modo (invalidação pré-gatilho, expiração sem gatilho,
+  estado EM_FORMACAO sem entrada), exemplo sintético de entrada prematura SHORT (modo A entra e
+  sofre MAE alto; modo B espera, entra no rompimento com MAE menor e preço melhor), métricas
+  MAE/MFE e comparador A/B/C/D sobre setups idênticos. ✅ TODOS OK local; 12 suítes verdes.
+- **Dados históricos reais continuam indisponíveis neste ambiente** (a sandbox não alcança a
+  Binance; o backtest roda no navegador do usuário). Por honestidade: **nenhum número de
+  "entradas prematuras eliminadas" é afirmado aqui** — o painel A→D mostra a comparação ao vivo
+  nos dados do usuário, sem look-ahead (o gatilho usa só candles fechados; o preenchimento é no
+  fechamento do candle do gatilho ou no toque intrabar do reteste, conforme o modo).
+- A prova de que a separação funciona estruturalmente está no exemplo sintético testado: o modo
+  B **não entra** enquanto o preço sobe contra a hipótese (vira `EM_FORMACAO`/aguarda), e só
+  entra quando o fechamento rompe a mínima do candle de confirmação.
+
+**Limitações restantes:** (1) os gatilhos B/Bm/C são mínimos (1 candle / EMA20+MACD / 1
+reteste) — confirmações mais ricas (estrutura em timeframe menor, volume, VWAP) entram como
+campos de score futuros, não como bloqueio binário prematuro; (2) a janela de execução (36
+candles) e a janela de reteste (24) são parâmetros fixos; (3) fora da amostra só é possível
+no navegador, com os dados carregados — o código não injeta dados externos; (4) a causa-raiz
+"RSI/candle isolado ≠ reversão" está corrigida no gatilho, mas a hipótese continua nascendo de
+sinais de exaustão — por design: ela só vira operação após confirmação de preço.
+
+**Garantias mantidas:** score = contexto (não probabilidade); sem execução automática; sem
+chaves; candle em formação nunca é gatilho; nada é operado sem entrada validada.
