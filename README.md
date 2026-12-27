@@ -165,9 +165,10 @@ gráfico da TradingView: **decisão sempre no candle fechado de 1H** (o
 timeframe do gráfico é só visual — sem repaint), Extremômetro → candidata a
 topo/fundo (contexto + confluência S/R) → confirmação no ponto exato →
 escada Colheitadeira com guardas. Plota as operações em **caixas estilo
-foto** (verde = entrada→alvo na zona oposta, vermelho = entrada→disjuntor),
-as zonas S/R atuais, a linha da extrema da candidata, setas
-VENDA/COMPRA, dashboard e alertas.
+foto** (verde = entrada→alvo na zona oposta, vermelho = entrada→disjuntor,
+com histórico completo, tag de entrada, X de saída e tag TP no alvo
+atingido), as zonas S/R atuais, a linha da extrema da candidata,
+dashboard e alertas.
 
 Para usar: TradingView → gráfico do BTCUSDT → **Pine Editor** → novo
 indicador em branco → colar o código → **Adicionar ao gráfico**. As
