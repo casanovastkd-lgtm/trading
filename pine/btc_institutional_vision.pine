@@ -346,6 +346,65 @@ f_stagePt(dirS, o, h, l, c, atrNow, zTopF, zBotF, zMidF, zTouchF, legPctNow, hig
 // Extremometro + candidata + confirmacao + ciclo + guardas.
 // A maquina de estados so avanca em barra de 1H FECHADA.
 // ==========================================
+type CoreOut
+    float rsiNow
+    float scoreOB
+    float scoreOS
+    bool trigOB
+    bool trigOS
+    int gNow
+    float dNow
+    float ret24
+    bool candOn
+    int candDirS
+    float candCtx
+    float candExtreme
+    float candCloseLvl
+    int candTime
+    bool newStage
+    int stageDirS
+    bool armEv
+    int armDirS
+    float armEntry
+    float armStop
+    float armTarget
+    float armTopExt
+    int armTime
+    float armScoreF
+    int lastConfirm
+    bool exitEv
+    int exitDirS
+    float exitPxF
+    int exitTime
+    int exitOutcome
+    float exitPnlF
+    bool cycOn
+    int cycDirS
+    float cycAvg
+    int filledNow
+    bool rearLong
+    bool rearShort
+    int coolLeft
+    float dayPnlPct
+    int lastOutcome
+    float lastExitPnl
+    float zt1
+    float zb1
+    float zt2
+    float zb2
+    float zt3
+    float zb3
+    float zt4
+    float zb4
+    float zt5
+    float zb5
+    float zt6
+    float zb6
+    float zt7
+    float zb7
+    float zt8
+    float zb8
+
 f_core() =>
     // ----- series base 1H (iguais ao engine.js) -----
     rsiV = ta.rsi(close, 14)
@@ -684,28 +743,20 @@ f_core() =>
     zb7 = nzones > 6 ? array.get(zBotF, 6) : na
     zt8 = nzones > 7 ? array.get(zTopF, 7) : na
     zb8 = nzones > 7 ? array.get(zBotF, 7) : na
-    [rsiV, scoreOB, scoreOS, trigOB, trigOS,
+    CoreOut.new(rsiV, scoreOB, scoreOS, trigOB, trigOS,
      gNow, dNow, ret24,
      candOn, candDirS, candCtx, candOn ? (candDirS < 0 ? candH : candL) : na, candC, candTime,
      newStage, stageDirS,
      armEv, armDirS, holdEntry, holdStop, holdTarget, holdTopExt, armTime, armScoreF, lastConfirm,
      exitEv, exitDirS, exitPxF, exitTime, exitOutcome, exitPnlF,
      cycOn, cycDirS, avgNow, filledNow,
-     gRearmLong, gRearmShort, math.max(0, coolUntilBar - bar_index), dayPnlPct, float(lastOutcome), lastExitPnl,
-     zt1, zb1, zt2, zb2, zt3, zb3, zt4, zb4, zt5, zb5, zt6, zb6, zt7, zb7, zt8, zb8]
+     gRearmLong, gRearmShort, math.max(0, coolUntilBar - bar_index), dayPnlPct, lastOutcome, lastExitPnl,
+     zt1, zb1, zt2, zb2, zt3, zb3, zt4, zb4, zt5, zb5, zt6, zb6, zt7, zb7, zt8, zb8)
 
 // ==========================================
 // 4. LEITURA DO NUCLEO 1H (barras fechadas)
 // ==========================================
-[rsiNow, scoreOB, scoreOS, trigOB, trigOS,
- gNow, dNow, ret24,
- candOn, candDirS, candCtx, candExtreme, candCloseLvl, candTime,
- newStage, stageDirS,
- armEv, armDirS, armEntry, armStop, armTarget, armTopExt, armTime, armScoreF, lastConfirm,
- exitEv, exitDirS, exitPxF, exitTime, exitOutcome, exitPnlF,
- cycOn, cycDirS, cycAvg, filledNow,
- rearLong, rearShort, coolLeft, dayPnlPct, lastOutcomeF, lastExitPnl,
- zt1, zb1, zt2, zb2, zt3, zb3, zt4, zb4, zt5, zb5, zt6, zb6, zt7, zb7, zt8, zb8] = request.security(syminfo.tickerid, "60", f_core(), lookahead=barmerge.lookahead_on)
+core = request.security(syminfo.tickerid, "60", f_core(), lookahead=barmerge.lookahead_on)
 
 // ==========================================
 // 5. PLOT VISUAL: caixas da operacao (estilo foto)
@@ -716,59 +767,59 @@ var box opProfit = na
 var box opRisk = na
 var int lastArmT = na
 var int lastExitT = na
-newArm = armEv and (na(lastArmT) or armTime != lastArmT)
-newExit = exitEv and (na(lastExitT) or exitTime != lastExitT)
-lastArmT := newArm ? armTime : lastArmT
-lastExitT := newExit ? exitTime : lastExitT
+newArm = core.armEv and (na(lastArmT) or core.armTime != lastArmT)
+newExit = core.exitEv and (na(lastExitT) or core.exitTime != lastExitT)
+lastArmT := newArm ? core.armTime : lastArmT
+lastExitT := newExit ? core.exitTime : lastExitT
 if showOps and newArm
     if not na(opProfit)
         box.delete(opProfit)
     if not na(opRisk)
         box.delete(opRisk)
-    tgtPx = not na(armTarget) ? armTarget : armEntry + armDirS * (armEntry - armStop) * 1.5
-    pTop = math.max(armEntry, tgtPx)
-    pBot = math.min(armEntry, tgtPx)
-    rTop = math.max(armEntry, armStop)
-    rBot = math.min(armEntry, armStop)
-    lblArm = (armDirS > 0 ? "COMPRA" : "VENDA") + " $" + f_n(armEntry)
-    opProfit := box.new(armTime, pTop, armTime + 3600000, pBot, xloc.bar_time, extend.right, color.new(color.lime, 78), border_color=color.new(color.lime, 30), border_width=1, text=lblArm, text_color=color.white, text_size=size.tiny)
-    opRisk := box.new(armTime, rTop, armTime + 3600000, rBot, xloc.bar_time, extend.right, color.new(color.red, 78), border_color=color.new(color.red, 30), border_width=1, text="STOP $" + f_n(armStop), text_color=color.white, text_size=size.tiny)
+    tgtPx = not na(core.armTarget) ? core.armTarget : core.armEntry + core.armDirS * (core.armEntry - core.armStop) * 1.5
+    pTop = math.max(core.armEntry, tgtPx)
+    pBot = math.min(core.armEntry, tgtPx)
+    rTop = math.max(core.armEntry, core.armStop)
+    rBot = math.min(core.armEntry, core.armStop)
+    lblArm = (core.armDirS > 0 ? "COMPRA" : "VENDA") + " $" + f_n(core.armEntry)
+    opProfit := box.new(core.armTime, pTop, core.armTime + 3600000, pBot, xloc.bar_time, extend.right, color.new(color.lime, 78), border_color=color.new(color.lime, 30), border_width=1, text=lblArm, text_color=color.white, text_size=size.tiny)
+    opRisk := box.new(core.armTime, rTop, core.armTime + 3600000, rBot, xloc.bar_time, extend.right, color.new(color.red, 78), border_color=color.new(color.red, 30), border_width=1, text="STOP $" + f_n(core.armStop), text_color=color.white, text_size=size.tiny)
 if showOps and newExit and not na(opProfit)
     box.set_extend(opProfit, extend.none)
     box.set_extend(opRisk, extend.none)
-    box.set_right_time(opProfit, exitTime)
-    box.set_right_time(opRisk, exitTime)
-    box.set_text(opProfit, (exitDirS > 0 ? "COMPRA" : "VENDA") + " $" + f_n(armEntry) + " -> " + f_outTxt(exitOutcome) + " $" + f_n(exitPxF) + "\nExtrema $" + f_n(armTopExt) + " | PnL " + str.tostring(math.round(exitPnlF * 10) / 10) + "% margem")
-    box.set_text_color(opProfit, exitOutcome == 3 ? color.red : color.lime)
+    box.set_right_time(opProfit, core.exitTime)
+    box.set_right_time(opRisk, core.exitTime)
+    box.set_text(opProfit, (core.exitDirS > 0 ? "COMPRA" : "VENDA") + " $" + f_n(core.armEntry) + " -> " + f_outTxt(core.exitOutcome) + " $" + f_n(core.exitPxF) + "\nExtrema $" + f_n(core.armTopExt) + " | PnL " + str.tostring(math.round(core.exitPnlF * 10) / 10) + "% margem")
+    box.set_text_color(opProfit, core.exitOutcome == 3 ? color.red : color.lime)
 
 // Alertas (uma vez por barra fechada do grafico)
 if showOps and newArm
-    alert((armDirS > 0 ? "COMPRA" : "VENDA") + " CONFIRMADA no ponto exato | Entrada $" + str.tostring(armEntry, "###,###") + " | Extrema $" + str.tostring(armTopExt, "###,###") + " | Disjuntor $" + str.tostring(armStop, "###,###") + " | Alvo(zona) $" + str.tostring(armTarget, "###,###") + " | Score " + f_n(armScoreF) + " | Confirmacao " + (lastConfirm == 2 ? "Forte" : "Fraca"), alert.freq_once_per_bar_close)
+    alert((core.armDirS > 0 ? "COMPRA" : "VENDA") + " CONFIRMADA no ponto exato | Entrada $" + str.tostring(core.armEntry, "###,###") + " | Extrema $" + str.tostring(core.armTopExt, "###,###") + " | Disjuntor $" + str.tostring(core.armStop, "###,###") + " | Alvo(zona) $" + str.tostring(core.armTarget, "###,###") + " | Score " + f_n(core.armScoreF) + " | Confirmacao " + (core.lastConfirm == 2 ? "Forte" : "Fraca"), alert.freq_once_per_bar_close)
 if showOps and newExit
-    alert("Ciclo encerrado: " + f_outTxt(exitOutcome) + " | Saida $" + str.tostring(exitPxF, "###,###") + " | PnL " + str.tostring(math.round(exitPnlF * 10) / 10) + "% da margem", alert.freq_once_per_bar_close)
+    alert("Ciclo encerrado: " + f_outTxt(core.exitOutcome) + " | Saida $" + str.tostring(core.exitPxF, "###,###") + " | PnL " + str.tostring(math.round(core.exitPnlF * 10) / 10) + "% da margem", alert.freq_once_per_bar_close)
 
 // ==========================================
 // 6. CANDIDATA: linha da extrema + marcas (antes da confirmacao)
 // ==========================================
 var line candLn = na
 var int candLnT = na
-if showCand and candOn and not na(candTime) and candTime != candLnT
+if showCand and core.candOn and not na(core.candTime) and core.candTime != candLnT
     if not na(candLn)
         line.delete(candLn)
-    candLn := line.new(candTime, candExtreme, candTime + 3600000, candExtreme, xloc.bar_time, extend.right, color.new(color.yellow, 10), line.style_dashed, 1)
-    candLnT := candTime
-if showCand and not candOn and not na(candLn)
+    candLn := line.new(core.candTime, core.candExtreme, core.candTime + 3600000, core.candExtreme, xloc.bar_time, extend.right, color.new(color.yellow, 10), line.style_dashed, 1)
+    candLnT := core.candTime
+if showCand and not core.candOn and not na(candLn)
     line.delete(candLn)
     candLn := na
     candLnT := na
 
 var int lastStageT = na
-newStageMark = newStage and (na(lastStageT) or candTime != lastStageT)
-lastStageT := newStageMark ? candTime : lastStageT
-plotshape(showArmMarks and newArm and armDirS < 0, title="VENDA (confirmada)", style=shape.triangledown, location=location.abovebar, color=color.red, size=size.normal, text="VENDA")
-plotshape(showArmMarks and newArm and armDirS > 0, title="COMPRA (confirmada)", style=shape.triangleup, location=location.belowbar, color=color.lime, size=size.normal, text="COMPRA")
-plotshape(showArmMarks and newStageMark and stageDirS < 0, title="TOPO em formacao", style=shape.diamond, location=location.abovebar, color=color.yellow, size=size.tiny, text="TOPO?")
-plotshape(showArmMarks and newStageMark and stageDirS > 0, title="FUNDO em formacao", style=shape.diamond, location=location.belowbar, color=color.yellow, size=size.tiny, text="FUNDO?")
+newStageMark = core.newStage and (na(lastStageT) or core.candTime != lastStageT)
+lastStageT := newStageMark ? core.candTime : lastStageT
+plotshape(showArmMarks and newArm and core.armDirS < 0, title="VENDA (confirmada)", style=shape.triangledown, location=location.abovebar, color=color.red, size=size.normal, text="VENDA")
+plotshape(showArmMarks and newArm and core.armDirS > 0, title="COMPRA (confirmada)", style=shape.triangleup, location=location.belowbar, color=color.lime, size=size.normal, text="COMPRA")
+plotshape(showArmMarks and newStageMark and core.stageDirS < 0, title="TOPO em formacao", style=shape.diamond, location=location.abovebar, color=color.yellow, size=size.tiny, text="TOPO?")
+plotshape(showArmMarks and newStageMark and core.stageDirS > 0, title="FUNDO em formacao", style=shape.diamond, location=location.belowbar, color=color.yellow, size=size.tiny, text="FUNDO?")
 
 // ==========================================
 // 7. ZONAS S/R ATUAIS (bandas, so na ultima barra)
@@ -779,8 +830,8 @@ if barstate.islast and showZones
     while array.size(zoneBoxes) > 0
         box.delete(array.pop(zoneBoxes))
     leftT = not na(time[400]) ? time[400] : time
-    zTops = array.from(zt1, zt2, zt3, zt4, zt5, zt6, zt7, zt8)
-    zBots = array.from(zb1, zb2, zb3, zb4, zb5, zb6, zb7, zb8)
+    zTops = array.from(core.zt1, core.zt2, core.zt3, core.zt4, core.zt5, core.zt6, core.zt7, core.zt8)
+    zBots = array.from(core.zb1, core.zb2, core.zb3, core.zb4, core.zb5, core.zb6, core.zb7, core.zb8)
     for zi = 0 to 7
         ztp = array.get(zTops, zi)
         zbt = array.get(zBots, zi)
@@ -793,12 +844,12 @@ if barstate.islast and showZones
 // ==========================================
 // 8. DASHBOARD
 // ==========================================
-candTxt = candOn ? (candDirS < 0 ? "TOPO $" + f_n(candExtreme) + " (ctx " + f_n(candCtx) + ")" : "FUNDO $" + f_n(candExtreme) + " (ctx " + f_n(candCtx) + ")") : "-"
-cycTxt = cycOn ? ((cycDirS > 0 ? "COMPRA" : "VENDA") + " @ " + f_n(cycAvg)) : lastOutcomeF > 0 ? "ULT: " + f_outTxt(int(lastOutcomeF)) : "-"
-guardTxt = (rearLong ? "L:OK " : "L:HIST ") + (rearShort ? "S:OK" : "S:HIST") + (coolLeft > 0 ? " CD-" + str.tostring(coolLeft) + "h" : "")
-confTxt = f_gradeTxt(gNow) + " " + (dNow < 900 ? str.tostring(math.round(dNow * 10) / 10) + "xATR" : "-")
-trigTxtS = trigOB ? "VENDA!" : "-"
-trigTxtL = trigOS ? "COMPRA!" : "-"
+candTxt = core.candOn ? (core.candDirS < 0 ? "TOPO $" + f_n(core.candExtreme) + " (ctx " + f_n(core.candCtx) + ")" : "FUNDO $" + f_n(core.candExtreme) + " (ctx " + f_n(core.candCtx) + ")") : "-"
+cycTxt = core.cycOn ? ((core.cycDirS > 0 ? "COMPRA" : "VENDA") + " @ " + f_n(core.cycAvg)) : core.lastOutcome > 0 ? "ULT: " + f_outTxt(core.lastOutcome) : "-"
+guardTxt = (core.rearLong ? "L:OK " : "L:HIST ") + (core.rearShort ? "S:OK" : "S:HIST") + (core.coolLeft > 0 ? " CD-" + str.tostring(core.coolLeft) + "h" : "")
+confTxt = f_gradeTxt(core.gNow) + " " + (core.dNow < 900 ? str.tostring(math.round(core.dNow * 10) / 10) + "xATR" : "-")
+trigTxtS = core.trigOB ? "VENDA!" : "-"
+trigTxtL = core.trigOS ? "COMPRA!" : "-"
 tblPos = dashPos == "Superior esquerda" ? position.top_left : dashPos == "Inferior direita" ? position.bottom_right : dashPos == "Inferior esquerda" ? position.bottom_left : position.top_right
 var table dash = table.new(tblPos, 3, 11, bgcolor=color.new(color.black, 20), border_width=1, border_color=color.new(color.gray, 60))
 drawDash = barstate.islast and showDash
@@ -807,31 +858,31 @@ d00 = drawDash ? table.cell(dash, 0, 0, "BTC INSTITUTIONAL VISION", text_color=c
 d01 = drawDash ? table.cell(dash, 1, 0, "VENDA", text_color=color.red, bgcolor=hdrBg, text_size=size.small) : na
 d02 = drawDash ? table.cell(dash, 2, 0, "COMPRA", text_color=color.lime, bgcolor=hdrBg, text_size=size.small) : na
 d10 = drawDash ? table.cell(dash, 0, 1, "EXTREMOMETRO 1H", text_color=color.silver, text_size=size.small) : na
-d11 = drawDash ? table.cell(dash, 1, 1, f_n(scoreOB), text_color=scoreOB >= trigScoreIn ? color.red : color.gray, text_size=size.small) : na
-d12 = drawDash ? table.cell(dash, 2, 1, f_n(scoreOS), text_color=scoreOS >= trigScoreIn ? color.lime : color.gray, text_size=size.small) : na
+d11 = drawDash ? table.cell(dash, 1, 1, f_n(core.scoreOB), text_color=core.scoreOB >= trigScoreIn ? color.red : color.gray, text_size=size.small) : na
+d12 = drawDash ? table.cell(dash, 2, 1, f_n(core.scoreOS), text_color=core.scoreOS >= trigScoreIn ? color.lime : color.gray, text_size=size.small) : na
 d20 = drawDash ? table.cell(dash, 0, 2, "GATILHO", text_color=color.silver, text_size=size.small) : na
-d21 = drawDash ? table.cell(dash, 1, 2, trigTxtS, text_color=trigOB ? color.red : color.gray, text_size=size.small) : na
-d22 = drawDash ? table.cell(dash, 2, 2, trigTxtL, text_color=trigOS ? color.lime : color.gray, text_size=size.small) : na
+d21 = drawDash ? table.cell(dash, 1, 2, trigTxtS, text_color=core.trigOB ? color.red : color.gray, text_size=size.small) : na
+d22 = drawDash ? table.cell(dash, 2, 2, trigTxtL, text_color=core.trigOS ? color.lime : color.gray, text_size=size.small) : na
 d30 = drawDash ? table.cell(dash, 0, 3, "RSI 1H", text_color=color.silver, text_size=size.small) : na
-d31 = drawDash ? table.cell(dash, 1, 3, f_n(rsiNow), text_color=color.white, text_size=size.small) : na
-d32 = drawDash ? table.cell(dash, 2, 3, "RET24 " + str.tostring(math.round(ret24 * 10) / 10) + "%", text_color=math.abs(ret24) > cascadePct ? color.orange : color.gray, text_size=size.small) : na
+d31 = drawDash ? table.cell(dash, 1, 3, f_n(core.rsiNow), text_color=color.white, text_size=size.small) : na
+d32 = drawDash ? table.cell(dash, 2, 3, "RET24 " + str.tostring(math.round(core.ret24 * 10) / 10) + "%", text_color=math.abs(core.ret24) > cascadePct ? color.orange : color.gray, text_size=size.small) : na
 d40 = drawDash ? table.cell(dash, 0, 4, "CONFLUENCIA S/R", text_color=color.silver, text_size=size.small) : na
-d41 = drawDash ? table.cell(dash, 1, 4, confTxt, text_color=f_gradeCol(gNow), text_size=size.small) : na
+d41 = drawDash ? table.cell(dash, 1, 4, confTxt, text_color=f_gradeCol(core.gNow), text_size=size.small) : na
 d42 = drawDash ? table.cell(dash, 2, 4, "PLENA/FORTE arma", text_color=color.gray, text_size=size.small) : na
 d50 = drawDash ? table.cell(dash, 0, 5, "CANDIDATA", text_color=color.silver, text_size=size.small) : na
-d51 = drawDash ? table.cell(dash, 1, 5, candTxt, text_color=candOn ? color.yellow : color.gray, text_size=size.small) : na
-d52 = drawDash ? table.cell(dash, 2, 5, candOn ? "confirma no prox. fechamento" : "-", text_color=color.gray, text_size=size.small) : na
+d51 = drawDash ? table.cell(dash, 1, 5, candTxt, text_color=core.candOn ? color.yellow : color.gray, text_size=size.small) : na
+d52 = drawDash ? table.cell(dash, 2, 5, core.candOn ? "confirma no prox. fechamento" : "-", text_color=color.gray, text_size=size.small) : na
 d60 = drawDash ? table.cell(dash, 0, 6, "CONFIRMACAO", text_color=color.silver, text_size=size.small) : na
-d61 = drawDash ? table.cell(dash, 1, 6, lastConfirm == 2 ? "FORTE" : lastConfirm == 1 ? "FRACA" : "-", text_color=lastConfirm == 2 ? color.lime : lastConfirm == 1 ? color.yellow : color.gray, text_size=size.small) : na
-d62 = drawDash ? table.cell(dash, 2, 6, "ctx candidata " + (candOn ? f_n(candCtx) : "-"), text_color=color.gray, text_size=size.small) : na
+d61 = drawDash ? table.cell(dash, 1, 6, core.lastConfirm == 2 ? "FORTE" : core.lastConfirm == 1 ? "FRACA" : "-", text_color=core.lastConfirm == 2 ? color.lime : core.lastConfirm == 1 ? color.yellow : color.gray, text_size=size.small) : na
+d62 = drawDash ? table.cell(dash, 2, 6, "ctx candidata " + (core.candOn ? f_n(core.candCtx) : "-"), text_color=color.gray, text_size=size.small) : na
 d70 = drawDash ? table.cell(dash, 0, 7, "CICLO", text_color=color.silver, text_size=size.small) : na
-d71 = drawDash ? table.cell(dash, 1, 7, cycTxt, text_color=cycOn ? color.white : color.gray, text_size=size.small) : na
-d72 = drawDash ? table.cell(dash, 2, 7, "camadas " + str.tostring(filledNow) + "/4", text_color=color.gray, text_size=size.small) : na
+d71 = drawDash ? table.cell(dash, 1, 7, cycTxt, text_color=core.cycOn ? color.white : color.gray, text_size=size.small) : na
+d72 = drawDash ? table.cell(dash, 2, 7, "camadas " + str.tostring(core.filledNow) + "/4", text_color=color.gray, text_size=size.small) : na
 d80 = drawDash ? table.cell(dash, 0, 8, "GUARDAS", text_color=color.silver, text_size=size.small) : na
 d81 = drawDash ? table.cell(dash, 1, 8, guardTxt, text_color=color.white, text_size=size.small) : na
-d82 = drawDash ? table.cell(dash, 2, 8, "dia " + str.tostring(math.round(dayPnlPct * 10) / 10) + "% marg.", text_color=dayPnlPct <= dayGuardPct ? color.orange : color.gray, text_size=size.small) : na
+d82 = drawDash ? table.cell(dash, 2, 8, "dia " + str.tostring(math.round(core.dayPnlPct * 10) / 10) + "% marg.", text_color=core.dayPnlPct <= dayGuardPct ? color.orange : color.gray, text_size=size.small) : na
 d90 = drawDash ? table.cell(dash, 0, 9, "ULTIMO RESULTADO", text_color=color.silver, text_size=size.small) : na
-d91 = drawDash ? table.cell(dash, 1, 9, lastOutcomeF > 0 ? f_outTxt(int(lastOutcomeF)) + " " + str.tostring(math.round(lastExitPnl * 10) / 10) + "% marg." : "-", text_color=lastOutcomeF == 3 ? color.red : lastOutcomeF > 0 ? color.lime : color.gray, text_size=size.small) : na
+d91 = drawDash ? table.cell(dash, 1, 9, core.lastOutcome > 0 ? f_outTxt(core.lastOutcome) + " " + str.tostring(math.round(core.lastExitPnl * 10) / 10) + "% marg." : "-", text_color=core.lastOutcome == 3 ? color.red : core.lastOutcome > 0 ? color.lime : color.gray, text_size=size.small) : na
 d92 = drawDash ? table.cell(dash, 2, 9, "decisao: 1H fechado", text_color=color.gray, text_size=size.small) : na
 d100 = drawDash ? table.cell(dash, 0, 10, "GRAFICO: " + timeframe.period, text_color=color.silver, text_size=size.small) : na
 d101 = drawDash ? table.cell(dash, 1, 10, "nucleo 60 (fech.)", text_color=color.orange, text_size=size.small) : na
