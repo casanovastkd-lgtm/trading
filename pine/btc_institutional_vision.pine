@@ -1,0 +1,844 @@
+//@version=5
+indicator("BTC Institutional Vision", shorttitle="B. Inst. Vision", overlay=true, max_boxes_count=500, max_lines_count=200)
+
+// ==========================================================
+// BTC INSTITUTIONAL VISION (Pine)
+//
+// Port fiel do app BTC Institutional Vision (web) para o grafico:
+// a DECISAO e sempre no candle FECHADO de 1H (qualquer TF no
+// grafico) e segue a mesma sequencia do app:
+//
+//   1) EXTREMOMETRO: score multi-indicador (RSI, Bollinger 20/2.6,
+//      stretch EMA20, pernada 36h, climax, MACD exausto, volume).
+//      Sobrecompra >= 70 + RSI >= 75 (+ Bollinger/stretch) = VENDA;
+//      sobrevenda espelhada = COMPRA. O disparo NAO opera direto.
+//   2) CANDIDATA a topo/fundo: guarda extrema, contexto da pernada
+//      (divergencias RSI/MACD, varredura+rejeicao na zona, climax,
+//      pernada 36h), zona S/R, stop estrutural e alvo. Estica com o
+//      preco (nova extrema reestagia); expira apos 12 barras ou
+//      retracao > 3,5% da extrema.
+//   3) CONFLUENCIA S/R: clusters de swing (300 barras 1H, >= 2 toques)
+//      viram bandas; so estagia com PLENA (<=0,5xATR) ou FORTE (<=1,5xATR).
+//   4) CONFIRMACAO no ponto exato: fechamento de rejeicao alem do meio
+//      do candle de climax ou fakeout (Forte); corpo de rejeicao alem
+//      do fechamento do candidato (Fraca, exige contexto >= 50).
+//      A operacao arma com base no fechamento da confirmacao e a
+//      extrema real do movimento registrada na caixa.
+//   5) COLHEITADEIRA: escada retrocarregada C1..C4, saidas por toque
+//      na EMA20 (ganho min), trailing de overshoot, disjuntor a
+//      +-8,5% da base e time stop. Guardas: cooldown 6h, guarda
+//      diaria, cascata 24h e histerese de RSI (40/60).
+//
+// Plot estilo "foto": caixa verde = zona de lucro (entrada ate o
+// alvo = zona S/R oposta), caixa vermelha = zona de risco (entrada
+// ate o disjuntor). A caixa fecha na barra da saida, com o resultado.
+//
+// Anti-repainting: todo o nucleo roda no contexto 1H via
+// request.security (lookahead_on) e a maquina de estados so avanca
+// em barra FECHADA (barstate.isconfirmed no contexto 1H). Os valores
+// ao vivo das barras em formacao so alimentam o dashboard.
+//
+// Diferencas conhecidas vs app web (documentadas):
+//   - fills/saidas avaliados por barra de 1H (app usa ticker tick a
+//     tick): aproximacao de fechamento/wick de 1H.
+//   - guarda diaria em % sobre a MARGEM do ciclo (padrao -40% =
+//     -8% da banca com margem de 20%); ajuste no input.
+//   - padrao TOPO&FLUSH/FUNDO&RECOVERY do app e so contexto visual
+//     da boleta web; nao entra no gatilho aqui.
+//
+// Estrutura inspirada no indicador "BTC EXTREME BUY SELL SCORE v3.3"
+// (grupos de inputs, helpers de uma linha, camadas superiores so com
+// barras fechadas, maquina de estados e dashboard em tabela).
+// Codigo em ASCII puro (sem acentos), como no modelo.
+// ==========================================================
+
+// ==========================================
+// 1. CONFIGURACOES
+// ==========================================
+grp1 = "01 - Geral"
+showDash = input.bool(true, "Mostrar dashboard", group=grp1)
+dashPos = input.string("Superior direita", "Posicao do dashboard", options=["Superior direita", "Superior esquerda", "Inferior direita", "Inferior esquerda"], group=grp1)
+showOps = input.bool(true, "Plotar operacoes (caixas estilo foto)", group=grp1)
+showZones = input.bool(true, "Plotar zonas S/R atuais", group=grp1)
+showCand = input.bool(true, "Mostrar candidata (linha da extrema)", group=grp1)
+showArmMarks = input.bool(true, "Setas VENDA/COMPRA e marcas de candidata", group=grp1)
+showEma20 = input.bool(false, "EMA20 do grafico (so visual)", group=grp1)
+
+grp2 = "02 - Extremometro (1H fechado)"
+trigScoreIn = input.float(70, "Score do gatilho", minval=0, maxval=100, group=grp2)
+rsiOBIn = input.float(75, "RSI sobrecompra (VENDA)", minval=50, maxval=99, group=grp2)
+rsiOSIn = input.float(25, "RSI sobrevenda (COMPRA)", minval=1, maxval=50, group=grp2)
+bbLen = input.int(20, "Bollinger periodo", minval=5, group=grp2)
+bbMult = input.float(2.6, "Bollinger multiplicador", minval=0.5, group=grp2)
+zTrigIn = input.float(2.2, "Bollinger z-score do gatilho", minval=0, group=grp2)
+stretchTrigIn = input.float(1.2, "Stretch vs EMA20 do gatilho (%)", minval=0, group=grp2)
+
+grp3 = "03 - Contexto e confirmacao"
+ctxArmMin = input.float(50, "Armar com confirmacao Fraca se contexto >= ", minval=0, maxval=100, group=grp3)
+candLife = input.int(12, "Vida da candidata (barras 1H)", minval=1, group=grp3)
+candRetrace = input.float(3.5, "Expirar candidata apos retracao (%)", minval=0.1, group=grp3)
+
+grp4 = "04 - Zonas S/R (1H)"
+srLookback = input.int(300, "Janela de zonas (barras 1H)", minval=60, group=grp4)
+swingL = input.int(5, "Swing esquerda/direita", minval=1, group=grp4)
+minTouches = input.int(2, "Toques minimos por zona", minval=2, group=grp4)
+tolMult = input.float(0.5, "Tolerancia do cluster (xATR)", minval=0.05, group=grp4)
+minWMult = input.float(0.3, "Largura minima da zona (xATR)", minval=0.05, group=grp4)
+maxZonesIn = input.int(8, "Maximo de zonas", minval=1, maxval=8, group=grp4)
+plenaAtr = input.float(0.5, "PLENA ate (xATR)", minval=0.01, group=grp4)
+forteAtr = input.float(1.5, "FORTE ate (xATR) - arma", minval=0.01, group=grp4)
+
+grp5 = "05 - Colheitadeira (escada e saidas)"
+slPct = input.float(8.5, "Disjuntor +- (%) da base", minval=0.5, group=grp5)
+trailOnPct = input.float(1.2, "Trailing ativa com ganho (%)", minval=0.1, group=grp5)
+trailOffPct = input.float(0.8, "Trailing sai no recuo (%)", minval=0.1, group=grp5)
+minGainPct = input.float(0.05, "Colheita EMA20: ganho minimo (%)", minval=0, group=grp5)
+timeStopBars = input.int(73, "Time stop (barras 1H apos a entrada)", minval=1, group=grp5)
+c2Dist = input.float(1.5, "C2 distancia (%)", minval=0, group=grp5)
+c3Dist = input.float(3.5, "C3 distancia (%)", minval=0, group=grp5)
+c4Dist = input.float(6.0, "C4 distancia (%)", minval=0, group=grp5)
+
+grp6 = "06 - Guardas"
+useGuards = input.bool(true, "Ativar guardas (cooldown/diaria/cascata/histerese)", group=grp6)
+cooldownBars = input.int(6, "Cooldown pos-disjuntor (barras 1H)", minval=0, group=grp6)
+cascadePct = input.float(12.0, "Cascata 24h bloqueia (abs %)", minval=1, group=grp6)
+dayGuardPct = input.float(-40.0, "Guarda diaria (% sobre a margem do ciclo)", minval=-200, maxval=0, group=grp6)
+
+// pesos fixos da escada (iguais ao app): C1 10%, C2 17,5%, C3 27,5%, C4 45%
+wgt1 = 0.10
+wgt2 = 0.175
+wgt3 = 0.275
+wgt4 = 0.45
+levX = 5.0
+
+// ==========================================
+// 2. FUNCOES AUXILIARES
+// ==========================================
+f_clamp100(x) => math.max(0.0, math.min(100.0, x))
+f_n(x) => na(x) ? "-" : str.tostring(math.round(x))
+f_gradeTxt(g) => g == 3 ? "PLENA" : g == 2 ? "FORTE" : g == 1 ? "FRACA" : "NENHUMA"
+f_gradeCol(g) => g == 3 ? color.lime : g == 2 ? color.yellow : g == 1 ? color.orange : color.gray
+f_outTxt(c) => c == 1 ? "COLHEITA" : c == 2 ? "TRAILING" : c == 3 ? "DISJUNTOR" : c == 4 ? "TEMPO" : "-"
+
+// preco medio das camadas preenchidas (qty proporcional a peso/preco)
+f_avgPx(p1, p2, p3, p4, f1, f2, f3, f4) =>
+    sw = (f1 ? wgt1 : 0.0) + (f2 ? wgt2 : 0.0) + (f3 ? wgt3 : 0.0) + (f4 ? wgt4 : 0.0)
+    swp = (f1 ? wgt1 / p1 : 0.0) + (f2 ? wgt2 / p2 : 0.0) + (f3 ? wgt3 / p3 : 0.0) + (f4 ? wgt4 / p4 : 0.0)
+    sw > 0 and swp > 0 ? sw / swp : na
+
+// PnL em % sobre a margem do ciclo (alavancagem 5x, custo 0,07% do nocional)
+f_pnlPct(exitPx, dirS, p1, p2, p3, p4, f1, f2, f3, f4) =>
+    g = 0.0
+    cw = 0.0
+    if f1
+        g += wgt1 * levX * dirS * (exitPx - p1) / p1 * 100.0
+        cw += wgt1
+    if f2
+        g += wgt2 * levX * dirS * (exitPx - p2) / p2 * 100.0
+        cw += wgt2
+    if f3
+        g += wgt3 * levX * dirS * (exitPx - p3) / p3 * 100.0
+        cw += wgt3
+    if f4
+        g += wgt4 * levX * dirS * (exitPx - p4) / p4 * 100.0
+        cw += wgt4
+    g - 0.35 * cw
+
+// Confluencia do RANGE [lo,hi] com as bandas (port de srConfluence)
+// retorna [grau 0..3, distATR, zonaTop, zonaBottom, zonaMid, toques]
+f_confZones(zTopF, zBotF, zTouchF, lo, hi, dirS, atrP, price) =>
+    atrSafe = not na(atrP) and atrP > 0 ? atrP : price * 0.003
+    n = array.size(zTopF)
+    bestDist = na
+    bestPref = 99
+    bestTouch = -1
+    bTop = na
+    bBot = na
+    if n > 0
+        for i = 0 to n - 1
+            zt = array.get(zTopF, i)
+            zb = array.get(zBotF, i)
+            tc = array.get(zTouchF, i)
+            dist = hi < zb ? zb - hi : lo > zt ? lo - zt : 0.0
+            zoneAbove = zb > hi
+            pref = dist == 0.0 ? 0 : dirS < 0 ? (zoneAbove ? 1 : 2) : dirS > 0 ? (zoneAbove ? 2 : 1) : 0
+            better = na(bestDist) or dist < bestDist - 1e-9 or (math.abs(dist - bestDist) <= 1e-9 and (pref < bestPref or (pref == bestPref and tc > bestTouch)))
+            if better
+                bestDist := dist
+                bestPref := pref
+                bestTouch := tc
+                bTop := zt
+                bBot := zb
+    distAtr = na(bestDist) ? 999.0 : bestDist / atrSafe
+    gradeI = na(bestDist) ? 0 : distAtr <= plenaAtr ? 3 : distAtr <= forteAtr ? 2 : distAtr <= 3.0 ? 1 : 0
+    [gradeI, distAtr, bTop, bBot, na(bTop) ? na : (bTop + bBot) / 2.0, bestTouch]
+
+// Zona-alvo do lado oposto (port de srTargetZone): retorna o mid ou na
+f_targetMid(zMidF, price, dirS) =>
+    best = na
+    n = array.size(zMidF)
+    if n > 0
+        for i = 0 to n - 1
+            m = array.get(zMidF, i)
+            if dirS < 0 and m < price
+                best := na(best) or m > best ? m : best
+            if dirS > 0 and m > price
+                best := na(best) or m < best ? m : best
+    best
+
+// Monta as zonas a partir dos niveis de swing (port de detectSRZones)
+// retorna [zTopF, zBotF, zMidF, zTouchF] ordenados por mid crescente
+f_buildZones(lvPxF, lvBarI, atrRef, curBar) =>
+    zTopF = array.new_float()
+    zBotF = array.new_float()
+    zMidF = array.new_float()
+    zTouchF = array.new_int()
+    n = array.size(lvPxF)
+    if n >= 4 and atrRef > 0 and curBar >= 60
+        tol = tolMult * atrRef
+        pxs = array.copy(lvPxF)
+        array.sort(pxs)
+        tTop = array.new_float()
+        tBot = array.new_float()
+        tTouch = array.new_int()
+        tStr = array.new_float()
+        i = 0
+        while i < n
+            clBot = array.get(pxs, i)
+            clTop = clBot
+            clCnt = 1
+            j = i + 1
+            while j < n and array.get(pxs, j) - array.get(pxs, j - 1) <= tol
+                clTop := array.get(pxs, j)
+                clCnt += 1
+                j += 1
+            if clCnt >= minTouches
+                mid0 = (clTop + clBot) / 2.0
+                minW = minWMult * atrRef
+                top2 = clTop
+                bot2 = clBot
+                if clTop - clBot < minW
+                    top2 := mid0 + minW / 2.0
+                    bot2 := mid0 - minW / 2.0
+                lastB = 0
+                for k = 0 to n - 1
+                    pxk = array.get(lvPxF, k)
+                    if pxk >= clBot and pxk <= clTop
+                        bk = array.get(lvBarI, k)
+                        if bk > lastB
+                            lastB := bk
+                winStart = math.max(0, curBar - srLookback + 1)
+                frac = math.min(1.0, math.max(0.0, (lastB - winStart) / srLookback))
+                array.push(tTop, top2)
+                array.push(tBot, bot2)
+                array.push(tTouch, clCnt)
+                array.push(tStr, clCnt * 10.0 + frac * 5.0)
+            i := j
+        // seleciona ate maxZonesIn por forca (desc), sem repetir
+        nz = array.size(tTop)
+        if nz > 0
+            picks = math.min(maxZonesIn, nz)
+            sTop = array.new_float()
+            sBot = array.new_float()
+            sTouch = array.new_int()
+            used = array.new_bool()
+            for q = 0 to nz - 1
+                array.push(used, false)
+            for s = 0 to picks - 1
+                bi = -1
+                bs = -1.0
+                for q = 0 to nz - 1
+                    if not array.get(used, q) and array.get(tStr, q) > bs
+                        bs := array.get(tStr, q)
+                        bi := q
+                if bi >= 0
+                    array.set(used, bi, true)
+                    array.push(sTop, array.get(tTop, bi))
+                    array.push(sBot, array.get(tBot, bi))
+                    array.push(sTouch, array.get(tTouch, bi))
+            // ordena por mid crescente (bubble, poucos elementos)
+            m = array.size(sTop)
+            if m > 1
+                for a2 = 0 to m - 2
+                    for b2 = 0 to m - 2 - a2
+                        ma = (array.get(sTop, b2) + array.get(sBot, b2)) / 2.0
+                        mb = (array.get(sTop, b2 + 1) + array.get(sBot, b2 + 1)) / 2.0
+                        if ma > mb
+                            xa = array.get(sTop, b2)
+                            array.set(sTop, b2, array.get(sTop, b2 + 1))
+                            array.set(sTop, b2 + 1, xa)
+                            ya = array.get(sBot, b2)
+                            array.set(sBot, b2, array.get(sBot, b2 + 1))
+                            array.set(sBot, b2 + 1, ya)
+                            za = array.get(sTouch, b2)
+                            array.set(sTouch, b2, array.get(sTouch, b2 + 1))
+                            array.set(sTouch, b2 + 1, za)
+            zTopF := sTop
+            zBotF := sBot
+            zTouchF := sTouch
+            for q2 = 0 to m - 1
+                array.push(zMidF, (array.get(sTop, q2) + array.get(sBot, q2)) / 2.0)
+    [zTopF, zBotF, zMidF, zTouchF]
+
+// Contexto do movimento (port de topContextAt): retorna score 0..100
+f_contextAt(highS, lowS, rsiS, histS, atrP, dirS, legPctNow, zTopF, zBotF) =>
+    cH = highS[0]
+    cL = lowS[0]
+    cC = close
+    pPx = dirS < 0 ? -1e18 : 1e18
+    pk = 0
+    for k = 1 to 36
+        px = dirS < 0 ? highS[k] : lowS[k]
+        if not na(px) and (dirS < 0 ? px > pPx : px < pPx)
+            pPx := px
+            pk := k
+    rsiNow = rsiS[0]
+    rsiPrev = pk > 0 ? rsiS[pk] : na
+    divRsi = pk > 0 and not na(rsiNow) and not na(rsiPrev) and (dirS < 0 ? (cH > pPx and rsiNow < rsiPrev - 2.0) : (cL < pPx and rsiNow > rsiPrev + 2.0))
+    hNow = nz(histS[0], 0.0)
+    hPrev = pk > 0 ? nz(histS[pk], 0.0) : 0.0
+    hPrev1 = nz(histS[1], 0.0)
+    divMacd = dirS < 0 ? hNow < hPrev : hNow > hPrev
+    macdTurning = dirS < 0 ? hNow < hPrev1 : hNow > hPrev1
+    macdPts = divMacd ? 20.0 : macdTurning ? 10.0 : 0.0
+    swept = false
+    nz2 = array.size(zTopF)
+    if nz2 > 0
+        for i2 = 0 to nz2 - 1
+            if (dirS < 0 ? (cH > array.get(zTopF, i2) and cC <= array.get(zTopF, i2)) : (cL < array.get(zBotF, i2) and cC >= array.get(zBotF, i2)))
+                swept := true
+    rng = cH - cL
+    climaxP = not na(atrP) and atrP > 0 and rng > 0 and rng >= 1.3 * atrP and (dirS < 0 ? (cH - cC) / rng <= 0.3 : (cC - cL) / rng <= 0.3)
+    legPts = legPctNow >= 4 ? 10.0 : legPctNow >= 3 ? 6.0 : legPctNow >= 2 ? 3.0 : 0.0
+    score = (divRsi ? 30.0 : 0.0) + macdPts + (swept ? 25.0 : 0.0) + (climaxP ? 15.0 : 0.0) + legPts
+    f_clamp100(score)
+
+// Confirmacao (port de confirmTop): 0 nenhuma, 1 Fraca, 2 Forte
+f_confirmPt(cO, cH, cL, cC, kO, kH, kL, kC, dirS) =>
+    mid = (cO + cC) / 2.0
+    res = 0
+    if dirS < 0
+        if kC < cC
+            if kC < mid or kH > cH
+                res := 2
+            else if kC < kO
+                res := 1
+    else if dirS > 0
+        if kC > cC
+            if kC > mid or kL < cL
+                res := 2
+            else if kC > kO
+                res := 1
+    res
+
+// Estagia a candidata: confluencia + contexto + stop estrutural + alvo
+// retorna [ok, contexto, zonaTop, zonaBot, zonaMid, srStop, alvoMid]
+f_stagePt(dirS, o, h, l, c, atrNow, zTopF, zBotF, zMidF, zTouchF, legPctNow, highS, lowS, rsiS, histS) =>
+    [gI, dA, zT, zB, zM, zTc] = f_confZones(zTopF, zBotF, zTouchF, l, h, dirS, atrNow, c)
+    ok = gI >= 2
+    ctx = ok ? f_contextAt(highS, lowS, rsiS, histS, atrNow, dirS, legPctNow, zTopF, zBotF) : 0.0
+    srStop = not ok ? na : dirS < 0 ? zT + 0.5 * atrNow : zB - 0.5 * atrNow
+    tgtMid = ok ? f_targetMid(zMidF, c, dirS) : na
+    [ok, ctx, zT, zB, zM, srStop, tgtMid]
+
+// ==========================================
+// 3. NUCLEO 1H (contexto request.security)
+// Extremometro + candidata + confirmacao + ciclo + guardas.
+// A maquina de estados so avanca em barra de 1H FECHADA.
+// ==========================================
+f_core() =>
+    max_bars_back(high, 120)
+    max_bars_back(low, 120)
+    max_bars_back(close, 120)
+    // ----- series base 1H (iguais ao engine.js) -----
+    rsiV = ta.rsi(close, 14)
+    bbMid = ta.sma(close, bbLen)
+    bbSd = ta.stdev(close, bbLen)
+    bbU = bbMid + bbMult * bbSd
+    bbL = bbMid - bbMult * bbSd
+    ema20v = ta.ema(close, 20)
+    [macdLine, sigLine, histLine] = ta.macd(close, 12, 26, 9)
+    max_bars_back(rsiV, 120)
+    max_bars_back(histLine, 120)
+    atrV = ta.sma(ta.tr, 14)
+    valid = not na(rsiV) and not na(bbU) and not na(ema20v)
+    zsc = not na(bbSd) and bbSd > 0 ? (close - bbMid) / bbSd : 0.0
+    stretchUp = not na(ema20v) and ema20v > 0 ? (close / ema20v - 1.0) * 100.0 : 0.0
+    stretchDn = not na(ema20v) and close > 0 ? (ema20v / close - 1.0) * 100.0 : 0.0
+    atrStretch = not na(atrV) and atrV > 0 and not na(ema20v) ? math.abs(close - ema20v) / atrV : 0.0
+    rng1 = high - low
+    legHi = ta.highest(high, 36)[1]
+    legLo = ta.lowest(low, 36)[1]
+    legPct = not na(legHi) and not na(legLo) and legLo > 0 ? (legHi / legLo - 1.0) * 100.0 : 0.0
+    pos36 = not na(legHi) and not na(legLo) and legHi > legLo ? (close - legLo) / (legHi - legLo) : 0.5
+    volAvgP = ta.sma(nz(volume, 0.0), 20)[1]
+    volMult = not na(volAvgP) and volAvgP > 0 ? nz(volume, 0.0) / volAvgP : 0.0
+    histMax24 = ta.highest(histLine, 25)
+    histMin24 = ta.lowest(histLine, 25)
+    hNow0 = nz(histLine, 0.0)
+    hPrev0 = nz(histLine[1], 0.0)
+    ret24 = bar_index >= 24 ? (close / close[24] - 1.0) * 100.0 : 0.0
+    // ----- Extremometro (port de extremeAt) -----
+    scoreOB = 0.0
+    scoreOS = 0.0
+    trigOB = false
+    trigOS = false
+    if valid
+        legBase = legPct >= 4 ? 12.0 : legPct >= 3 ? 9.0 : legPct >= 2 ? 5.0 : 0.0
+        obRsi = rsiV >= 85 ? 30.0 : rsiV >= 80 ? 24.0 : rsiV >= 75 ? 16.0 : rsiV >= 70 ? 8.0 : 0.0
+        obBb = close > bbU ? 24.0 : zsc >= 2.2 ? 18.0 : zsc >= 1.8 ? 10.0 : 0.0
+        obStretch = stretchUp >= 2.5 ? 16.0 : stretchUp >= 1.8 ? 12.0 : stretchUp >= 1.2 ? 7.0 : 0.0
+        if atrStretch >= 3.5
+            obStretch := math.max(obStretch, 16.0)
+        else if atrStretch >= 3.0
+            obStretch := math.max(obStretch, 10.0)
+        obLeg = pos36 >= 0.75 ? legBase : pos36 >= 0.6 ? math.round(legBase / 2.0) : 0.0
+        obClimax = not na(atrV) and atrV > 0 and rng1 >= 1.6 * atrV and close > open and rng1 > 0 and (high - close) / rng1 <= 0.3 ? 10.0 : not na(atrV) and atrV > 0 and rng1 >= 1.3 * atrV and close > open and rng1 > 0 and (high - close) / rng1 <= 0.3 ? 6.0 : 0.0
+        obMacd = hNow0 > 0 and hNow0 < hPrev0 ? 6.0 : hNow0 > 0 and not na(histMax24) and hNow0 >= histMax24 ? 4.0 : 0.0
+        obVol = volMult >= 2 ? 8.0 : volMult >= 1.5 ? 5.0 : 0.0
+        scoreOB := f_clamp100(obRsi + obBb + obStretch + obLeg + obClimax + obMacd + obVol)
+        osRsi = rsiV <= 15 ? 30.0 : rsiV <= 20 ? 24.0 : rsiV <= 25 ? 16.0 : rsiV <= 30 ? 8.0 : 0.0
+        osBb = close < bbL ? 24.0 : zsc <= -2.2 ? 18.0 : zsc <= -1.8 ? 10.0 : 0.0
+        osStretch = stretchDn >= 2.5 ? 16.0 : stretchDn >= 1.8 ? 12.0 : stretchDn >= 1.2 ? 7.0 : 0.0
+        if atrStretch >= 3.5
+            osStretch := math.max(osStretch, 16.0)
+        else if atrStretch >= 3.0
+            osStretch := math.max(osStretch, 10.0)
+        osLeg = pos36 <= 0.25 ? legBase : pos36 <= 0.4 ? math.round(legBase / 2.0) : 0.0
+        osClimax = not na(atrV) and atrV > 0 and rng1 >= 1.6 * atrV and close < open and rng1 > 0 and (close - low) / rng1 <= 0.3 ? 10.0 : not na(atrV) and atrV > 0 and rng1 >= 1.3 * atrV and close < open and rng1 > 0 and (close - low) / rng1 <= 0.3 ? 6.0 : 0.0
+        osMacd = hNow0 < 0 and hNow0 > hPrev0 ? 6.0 : hNow0 < 0 and not na(histMin24) and hNow0 <= histMin24 ? 4.0 : 0.0
+        osVol = volMult >= 2 ? 8.0 : volMult >= 1.5 ? 5.0 : 0.0
+        scoreOS := f_clamp100(osRsi + osBb + osStretch + osLeg + osClimax + osMacd + osVol)
+        trigOB := scoreOB >= trigScoreIn and rsiV >= rsiOBIn and (close > bbU or zsc >= zTrigIn or stretchUp >= stretchTrigIn)
+        trigOS := scoreOS >= trigScoreIn and rsiV <= rsiOSIn and (close < bbL or zsc <= -zTrigIn or stretchDn >= stretchTrigIn)
+    // ----- estado persistente (contexto 1H) -----
+    var float[] lvPx = array.new_float()
+    var int[] lvBar = array.new_int()
+    var float[] zTopF = array.new_float()
+    var float[] zBotF = array.new_float()
+    var float[] zMidF = array.new_float()
+    var int[] zTouchF = array.new_int()
+    var bool zonesDirty = false
+    var bool gRearmLong = true
+    var bool gRearmShort = true
+    var int coolUntilBar = 0
+    var float dayPnlPct = 0.0
+    var int dayKey = -1
+    var bool candOn = false
+    var int candDirS = 0
+    var int candBar = -1
+    var float candO = na
+    var float candH = na
+    var float candL = na
+    var float candC = na
+    var int candTime = na
+    var float candCtx = 0.0
+    var float candSrStop = na
+    var float candTgtMid = na
+    var float candScore = 0.0
+    var float holdEntry = na
+    var float holdStop = na
+    var float holdTarget = na
+    var float holdTopExt = na
+    var bool cycOn = false
+    var int cycDirS = 0
+    var int cycEntryBar = -1
+    var float cycBase = na
+    var float cycStop = na
+    var float cycTarget = na
+    var float cycTopExt = na
+    var float lay1 = na
+    var float lay2 = na
+    var float lay3 = na
+    var float lay4 = na
+    var bool f1 = false
+    var bool f2 = false
+    var bool f3 = false
+    var bool f4 = false
+    var bool layCanc = false
+    var bool trailOn = false
+    var float trailExt = na
+    var int lastOutcome = 0
+    var float lastExitPnl = 0.0
+    var int lastConfirm = 0
+    // eventos desta barra (locais, resetam a cada chamada)
+    armEv = false
+    armDirS = 0
+    armEntry = na
+    armStop = na
+    armTarget = na
+    armTopExt = na
+    armTime = na
+    armScoreF = 0.0
+    exitEv = false
+    exitDirS = 0
+    exitPxF = na
+    exitTime = na
+    exitOutcome = 0
+    exitPnlF = 0.0
+    newStage = false
+    stageDirS = 0
+    if barstate.isconfirmed
+        // virada de dia (guarda diaria)
+        dk = int(math.floor(time / 86400000))
+        if dk != dayKey
+            dayKey := dk
+            dayPnlPct := 0.0
+        // histerese: rearma pelo RSI do fechamento
+        if valid
+            if rsiV >= 40
+                gRearmLong := true
+            if rsiV <= 60
+                gRearmShort := true
+        // pivos de swing -> niveis das zonas
+        ph = ta.pivothigh(high, swingL, swingL)
+        pl = ta.pivotlow(low, swingL, swingL)
+        if not na(ph)
+            array.push(lvPx, ph)
+            array.push(lvBar, bar_index - swingL)
+            zonesDirty := true
+        else if not na(pl)
+            array.push(lvPx, pl)
+            array.push(lvBar, bar_index - swingL)
+            zonesDirty := true
+        while array.size(lvBar) > 0 and array.get(lvBar, 0) < bar_index - srLookback
+            array.shift(lvPx)
+            array.shift(lvBar)
+        atrRef = not na(atrV) and atrV > 0 ? atrV : close * 0.003
+        if zonesDirty
+            [zTopF, zBotF, zMidF, zTouchF] := f_buildZones(lvPx, lvBar, atrRef, bar_index)
+            zonesDirty := false
+        // ----- gerencia do ciclo ativo (fills e saidas) -----
+        if cycOn
+            if bar_index > cycEntryBar and not layCanc
+                hit1 = cycDirS > 0 ? low <= lay1 : high >= lay1
+                hit2 = cycDirS > 0 ? low <= lay2 : high >= lay2
+                hit3 = cycDirS > 0 ? low <= lay3 : high >= lay3
+                hit4 = cycDirS > 0 ? low <= lay4 : high >= lay4
+                if hit1
+                    f1 := true
+                if hit2
+                    f2 := true
+                if hit3
+                    f3 := true
+                if hit4
+                    f4 := true
+            avgPx = f_avgPx(lay1, lay2, lay3, lay4, f1, f2, f3, f4)
+            gainPct = not na(avgPx) ? cycDirS * (close / avgPx - 1.0) * 100.0 : na
+            if trailOn and not na(trailExt)
+                trailExt := cycDirS > 0 ? math.max(trailExt, high) : math.min(trailExt, low)
+            slHit = cycDirS > 0 ? low <= cycStop : high >= cycStop
+            trailTrigPx = trailOn and not na(trailExt) ? (cycDirS > 0 ? trailExt * (1.0 - trailOffPct / 100.0) : trailExt * (1.0 + trailOffPct / 100.0)) : na
+            trailHit = trailOn and not na(avgPx) and not na(trailTrigPx) and (cycDirS > 0 ? close <= trailTrigPx : close >= trailTrigPx)
+            colheitaHit = not na(avgPx) and not na(gainPct) and gainPct >= minGainPct and not na(ema20v) and (cycDirS > 0 ? close >= ema20v : close <= ema20v)
+            closeCode = 0
+            closePx = na
+            if slHit
+                closeCode := 3
+                closePx := cycStop
+            else if trailHit
+                closeCode := 2
+                closePx := close
+            else if colheitaHit
+                closeCode := 1
+                closePx := close
+            else if not trailOn and not na(avgPx) and not na(gainPct) and gainPct >= trailOnPct
+                trailOn := true
+                trailExt := close
+                layCanc := true
+            if cycOn and closeCode == 0 and bar_index - cycEntryBar >= timeStopBars
+                closeCode := 4
+                closePx := close
+            if closeCode > 0
+                exitPnlF := f_pnlPct(closePx, cycDirS, lay1, lay2, lay3, lay4, f1, f2, f3, f4)
+                dayPnlPct += exitPnlF
+                if cycDirS > 0
+                    gRearmLong := false
+                else
+                    gRearmShort := false
+                if closeCode == 3
+                    coolUntilBar := bar_index + cooldownBars
+                lastOutcome := closeCode
+                lastExitPnl := exitPnlF
+                exitEv := true
+                exitDirS := cycDirS
+                exitPxF := closePx
+                exitTime := time_close
+                exitOutcome := closeCode
+                cycOn := false
+                cycDirS := 0
+        // ----- novo sinal em dois estagios (so sem ciclo ativo) -----
+        if not cycOn
+            trigDir = trigOB ? -1 : trigOS ? 1 : 0
+            trigScoreNow = trigDir < 0 ? scoreOB : trigDir > 0 ? scoreOS : 0.0
+            if trigDir != 0 and zonesDirty
+                [zTopF, zBotF, zMidF, zTouchF] := f_buildZones(lvPx, lvBar, atrRef, bar_index)
+                zonesDirty := false
+            // expira: idade ou flush ja passou
+            if candOn
+                ageB = bar_index - candBar
+                retraced = candDirS < 0 ? (candH - close) / candH * 100.0 : (close - candL) / candL * 100.0
+                if ageB > candLife or retraced > candRetrace
+                    candOn := false
+                    candDirS := 0
+            stagedThisBar = false
+            // topo ainda esticando: nova extrema com novo gatilho reestagia
+            if trigDir != 0 and candOn and trigDir == candDirS and (candDirS < 0 ? high > candH : low < candL)
+                [okS, ctxS, zzT, zzB, zzM, srStopS, tgtS] = f_stagePt(trigDir, open, high, low, close, atrRef, zTopF, zBotF, zMidF, zTouchF, legPct, high, low, rsiV, histLine)
+                if okS
+                    candOn := true
+                    candDirS := trigDir
+                    candBar := bar_index
+                    candO := open
+                    candH := high
+                    candL := low
+                    candC := close
+                    candTime := time_close
+                    candCtx := ctxS
+                    candSrStop := srStopS
+                    candTgtMid := tgtS
+                    candScore := trigScoreNow
+                    newStage := true
+                    stageDirS := trigDir
+                    stagedThisBar := true
+                else
+                    candOn := false
+                    candDirS := 0
+            else if trigDir != 0 and candOn and trigDir != candDirS
+                candOn := false
+                candDirS := 0
+            if trigDir != 0 and not candOn
+                [okS2, ctxS2, zzT2, zzB2, zzM2, srStopS2, tgtS2] = f_stagePt(trigDir, open, high, low, close, atrRef, zTopF, zBotF, zMidF, zTouchF, legPct, high, low, rsiV, histLine)
+                if okS2
+                    candOn := true
+                    candDirS := trigDir
+                    candBar := bar_index
+                    candO := open
+                    candH := high
+                    candL := low
+                    candC := close
+                    candTime := time_close
+                    candCtx := ctxS2
+                    candSrStop := srStopS2
+                    candTgtMid := tgtS2
+                    candScore := trigScoreNow
+                    newStage := true
+                    stageDirS := trigDir
+                    stagedThisBar := true
+            // confirmacao no fechamento seguinte (nao arma no mesmo candle)
+            if candOn and not stagedThisBar and candBar < bar_index
+                confRes = f_confirmPt(candO, candH, candL, candC, open, high, low, close, candDirS)
+                if confRes > 0 and (confRes == 2 or candCtx >= ctxArmMin)
+                    guardBlocked = useGuards and (bar_index < coolUntilBar or dayPnlPct <= dayGuardPct or math.abs(ret24) > cascadePct or (candDirS > 0 and not gRearmLong) or (candDirS < 0 and not gRearmShort))
+                    if not guardBlocked
+                        cycOn := true
+                        cycDirS := candDirS
+                        cycEntryBar := bar_index
+                        cycBase := close
+                        lay1 := close
+                        lay2 := close * (1.0 - candDirS * c2Dist / 100.0)
+                        lay3 := close * (1.0 - candDirS * c3Dist / 100.0)
+                        lay4 := close * (1.0 - candDirS * c4Dist / 100.0)
+                        f1 := false
+                        f2 := false
+                        f3 := false
+                        f4 := false
+                        layCanc := false
+                        trailOn := false
+                        trailExt := na
+                        cycStop := close * (1.0 - candDirS * slPct / 100.0)
+                        cycTopExt := candDirS < 0 ? math.max(candH, high) : math.min(candL, low)
+                        tgtArm = f_targetMid(zMidF, close, candDirS)
+                        cycTarget := na(tgtArm) ? candTgtMid : tgtArm
+                        lastConfirm := confRes
+                        armEv := true
+                        armDirS := candDirS
+                        armEntry := close
+                        armStop := cycStop
+                        armTarget := cycTarget
+                        armTopExt := cycTopExt
+                        armTime := time_close
+                        armScoreF := candScore
+                        holdEntry := close
+                        holdStop := cycStop
+                        holdTarget := cycTarget
+                        holdTopExt := cycTopExt
+                        candOn := false
+                        candDirS := 0
+    // ----- saidas do nucleo -----
+    confDirNow = candOn ? candDirS : trigOB ? -1 : trigOS ? 1 : 0
+    [gNow, dNow, _zt, _zb, _zm, _ztc] = f_confZones(zTopF, zBotF, zTouchF, low, high, confDirNow, atrV, close)
+    avgNow = cycOn ? f_avgPx(lay1, lay2, lay3, lay4, f1, f2, f3, f4) : na
+    filledNow = (f1 ? 1 : 0) + (f2 ? 1 : 0) + (f3 ? 1 : 0) + (f4 ? 1 : 0)
+    nzones = array.size(zTopF)
+    zt1 = nzones > 0 ? array.get(zTopF, 0) : na
+    zb1 = nzones > 0 ? array.get(zBotF, 0) : na
+    zt2 = nzones > 1 ? array.get(zTopF, 1) : na
+    zb2 = nzones > 1 ? array.get(zBotF, 1) : na
+    zt3 = nzones > 2 ? array.get(zTopF, 2) : na
+    zb3 = nzones > 2 ? array.get(zBotF, 2) : na
+    zt4 = nzones > 3 ? array.get(zTopF, 3) : na
+    zb4 = nzones > 3 ? array.get(zBotF, 3) : na
+    zt5 = nzones > 4 ? array.get(zTopF, 4) : na
+    zb5 = nzones > 4 ? array.get(zBotF, 4) : na
+    zt6 = nzones > 5 ? array.get(zTopF, 5) : na
+    zb6 = nzones > 5 ? array.get(zBotF, 5) : na
+    zt7 = nzones > 6 ? array.get(zTopF, 6) : na
+    zb7 = nzones > 6 ? array.get(zBotF, 6) : na
+    zt8 = nzones > 7 ? array.get(zTopF, 7) : na
+    zb8 = nzones > 7 ? array.get(zBotF, 7) : na
+    [rsiNow, scoreOB, scoreOS, trigOB, trigOS,
+     gNow, dNow, ret24,
+     candOn, candDirS, candCtx, candOn ? (candDirS < 0 ? candH : candL) : na, candC, candTime,
+     newStage, stageDirS,
+     armEv, armDirS, holdEntry, holdStop, holdTarget, holdTopExt, armTime, armScoreF, lastConfirm,
+     exitEv, exitDirS, exitPxF, exitTime, exitOutcome, exitPnlF,
+     cycOn, cycDirS, avgNow, filledNow,
+     gRearmLong, gRearmShort, math.max(0, coolUntilBar - bar_index), dayPnlPct, float(lastOutcome), lastExitPnl,
+     zt1, zb1, zt2, zb2, zt3, zb3, zt4, zb4, zt5, zb5, zt6, zb6, zt7, zb7, zt8, zb8]
+
+// ==========================================
+// 4. LEITURA DO NUCLEO 1H (barras fechadas)
+// ==========================================
+[rsiNow, scoreOB, scoreOS, trigOB, trigOS,
+ gNow, dNow, ret24,
+ candOn, candDirS, candCtx, candExtreme, candCloseLvl, candTime,
+ newStage, stageDirS,
+ armEv, armDirS, armEntry, armStop, armTarget, armTopExt, armTime, armScoreF, lastConfirm,
+ exitEv, exitDirS, exitPxF, exitTime, exitOutcome, exitPnlF,
+ cycOn, cycDirS, cycAvg, filledNow,
+ rearLong, rearShort, coolLeft, dayPnlPct, lastOutcomeF, lastExitPnl,
+ zt1, zb1, zt2, zb2, zt3, zb3, zt4, zb4, zt5, zb5, zt6, zb6, zt7, zb7, zt8, zb8] = request.security(syminfo.tickerid, "60", f_core(), lookahead=barmerge.lookahead_on)
+
+// ==========================================
+// 5. PLOT VISUAL: caixas da operacao (estilo foto)
+// Verde = entrada -> alvo (zona oposta). Vermelho = entrada -> disjuntor.
+// A caixa estica para a direita e fecha na barra da saida.
+// ==========================================
+var box opProfit = na
+var box opRisk = na
+var int lastArmT = na
+var int lastExitT = na
+newArm = armEv and (na(lastArmT) or armTime != lastArmT)
+newExit = exitEv and (na(lastExitT) or exitTime != lastExitT)
+if newArm
+    lastArmT := armTime
+if newExit
+    lastExitT := exitTime
+if showOps and newArm
+    if not na(opProfit)
+        box.delete(opProfit)
+    if not na(opRisk)
+        box.delete(opRisk)
+    tgtPx = not na(armTarget) ? armTarget : armEntry + armDirS * (armEntry - armStop) * 1.5
+    pTop = math.max(armEntry, tgtPx)
+    pBot = math.min(armEntry, tgtPx)
+    rTop = math.max(armEntry, armStop)
+    rBot = math.min(armEntry, armStop)
+    lblArm = (armDirS > 0 ? "COMPRA" : "VENDA") + " $" + f_n(armEntry)
+    opProfit := box.new(armTime, pTop, armTime + 3600000, pBot, xloc.bar_time, extend.right, color.new(color.lime, 78), border_color=color.new(color.lime, 30), border_width=1, text=lblArm, text_color=color.white, text_size=size.tiny)
+    opRisk := box.new(armTime, rTop, armTime + 3600000, rBot, xloc.bar_time, extend.right, color.new(color.red, 78), border_color=color.new(color.red, 30), border_width=1, text="STOP $" + f_n(armStop), text_color=color.white, text_size=size.tiny)
+if showOps and newExit and not na(opProfit)
+    box.set_extend(opProfit, extend.none)
+    box.set_extend(opRisk, extend.none)
+    box.set_right_time(opProfit, exitTime)
+    box.set_right_time(opRisk, exitTime)
+    box.set_text(opProfit, (exitDirS > 0 ? "COMPRA" : "VENDA") + " $" + f_n(armEntry) + " -> " + f_outTxt(exitOutcome) + " $" + f_n(exitPxF) + "\nExtrema $" + f_n(armTopExt) + " | PnL " + str.tostring(math.round(exitPnlF * 10) / 10) + "% margem")
+    box.set_text_color(opProfit, exitOutcome == 3 ? color.red : color.lime)
+
+// Alertas (uma vez por barra fechada do grafico)
+if showOps and newArm
+    alert((armDirS > 0 ? "COMPRA" : "VENDA") + " CONFIRMADA no ponto exato | Entrada $" + str.tostring(armEntry, "###,###") + " | Extrema $" + str.tostring(armTopExt, "###,###") + " | Disjuntor $" + str.tostring(armStop, "###,###") + " | Alvo(zona) $" + str.tostring(armTarget, "###,###") + " | Score " + f_n(armScoreF) + " | Confirmacao " + (lastConfirm == 2 ? "Forte" : "Fraca"), alert.freq_once_per_bar_close)
+if showOps and newExit
+    alert("Ciclo encerrado: " + f_outTxt(exitOutcome) + " | Saida $" + str.tostring(exitPxF, "###,###") + " | PnL " + str.tostring(math.round(exitPnlF * 10) / 10) + "% da margem", alert.freq_once_per_bar_close)
+
+// ==========================================
+// 6. CANDIDATA: linha da extrema + marcas (antes da confirmacao)
+// ==========================================
+var line candLn = na
+var int candLnT = na
+if showCand and candOn and not na(candTime) and candTime != candLnT
+    if not na(candLn)
+        line.delete(candLn)
+    candLn := line.new(candTime, candExtreme, candTime + 3600000, candExtreme, xloc.bar_time, extend.right, color.new(color.yellow, 10), line.style_dashed, 1)
+    candLnT := candTime
+if showCand and not candOn and not na(candLn)
+    line.delete(candLn)
+    candLn := na
+    candLnT := na
+
+var int lastStageT = na
+newStageMark = newStage and (na(lastStageT) or candTime != lastStageT)
+if newStageMark
+    lastStageT := candTime
+plotshape(showArmMarks and newArm and armDirS < 0, title="VENDA (confirmada)", style=shape.triangledown, location=location.abovebar, color=color.red, size=size.normal, text="VENDA")
+plotshape(showArmMarks and newArm and armDirS > 0, title="COMPRA (confirmada)", style=shape.triangleup, location=location.belowbar, color=color.lime, size=size.normal, text="COMPRA")
+plotshape(showArmMarks and newStageMark and stageDirS < 0, title="TOPO em formacao", style=shape.diamond, location=location.abovebar, color=color.yellow, size=size.tiny, text="TOPO?")
+plotshape(showArmMarks and newStageMark and stageDirS > 0, title="FUNDO em formacao", style=shape.diamond, location=location.belowbar, color=color.yellow, size=size.tiny, text="FUNDO?")
+
+// ==========================================
+// 7. ZONAS S/R ATUAIS (bandas, so na ultima barra)
+// ==========================================
+var box[] zoneBoxes = array.new_box()
+plot(showEma20 ? ta.ema(close, 20) : na, "EMA20 (grafico)", color=color.orange, linewidth=1)
+if barstate.islast and showZones
+    while array.size(zoneBoxes) > 0
+        box.delete(array.pop(zoneBoxes))
+    leftT = not na(time[400]) ? time[400] : time
+    zTops = array.from(zt1, zt2, zt3, zt4, zt5, zt6, zt7, zt8)
+    zBots = array.from(zb1, zb2, zb3, zb4, zb5, zb6, zb7, zb8)
+    for zi = 0 to 7
+        ztp = array.get(zTops, zi)
+        zbt = array.get(zBots, zi)
+        if not na(ztp) and not na(zbt)
+            zmid = (ztp + zbt) / 2.0
+            zc = zmid >= close ? color.new(color.red, 86) : color.new(color.green, 86)
+            zbid = box.new(leftT, ztp, leftT + 3600000, zbt, xloc.bar_time, extend.right, zc, border_color=color.new(zmid >= close ? color.red : color.green, 45), border_width=1)
+            array.push(zoneBoxes, zbid)
+
+// ==========================================
+// 8. DASHBOARD
+// ==========================================
+candTxt = candOn ? (candDirS < 0 ? "TOPO $" + f_n(candExtreme) + " (ctx " + f_n(candCtx) + ")" : "FUNDO $" + f_n(candExtreme) + " (ctx " + f_n(candCtx) + ")") : "-"
+cycTxt = cycOn ? ((cycDirS > 0 ? "COMPRA" : "VENDA") + " @ " + f_n(cycAvg)) : lastOutcomeF > 0 ? "ULT: " + f_outTxt(int(lastOutcomeF)) : "-"
+guardTxt = (rearLong ? "L:OK " : "L:HIST ") + (rearShort ? "S:OK" : "S:HIST") + (coolLeft > 0 ? " CD-" + str.tostring(coolLeft) + "h" : "")
+confTxt = f_gradeTxt(gNow) + " " + (dNow < 900 ? str.tostring(math.round(dNow * 10) / 10) + "xATR" : "-")
+trigTxtS = trigOB ? "VENDA!" : "-"
+trigTxtL = trigOS ? "COMPRA!" : "-"
+tblPos = dashPos == "Superior esquerda" ? position.top_left : dashPos == "Inferior direita" ? position.bottom_right : dashPos == "Inferior esquerda" ? position.bottom_left : position.top_right
+var table dash = table.new(tblPos, 3, 11, bgcolor=color.new(color.black, 20), border_width=1, border_color=color.new(color.gray, 60))
+drawDash = barstate.islast and showDash
+hdrBg = color.new(color.gray, 70)
+d00 = drawDash ? table.cell(dash, 0, 0, "BTC INSTITUTIONAL VISION", text_color=color.white, bgcolor=hdrBg, text_size=size.small) : na
+d01 = drawDash ? table.cell(dash, 1, 0, "VENDA", text_color=color.red, bgcolor=hdrBg, text_size=size.small) : na
+d02 = drawDash ? table.cell(dash, 2, 0, "COMPRA", text_color=color.lime, bgcolor=hdrBg, text_size=size.small) : na
+d10 = drawDash ? table.cell(dash, 0, 1, "EXTREMOMETRO 1H", text_color=color.silver, text_size=size.small) : na
+d11 = drawDash ? table.cell(dash, 1, 1, f_n(scoreOB), text_color=scoreOB >= trigScoreIn ? color.red : color.gray, text_size=size.small) : na
+d12 = drawDash ? table.cell(dash, 2, 1, f_n(scoreOS), text_color=scoreOS >= trigScoreIn ? color.lime : color.gray, text_size=size.small) : na
+d20 = drawDash ? table.cell(dash, 0, 2, "GATILHO", text_color=color.silver, text_size=size.small) : na
+d21 = drawDash ? table.cell(dash, 1, 2, trigTxtS, text_color=trigOB ? color.red : color.gray, text_size=size.small) : na
+d22 = drawDash ? table.cell(dash, 2, 2, trigTxtL, text_color=trigOS ? color.lime : color.gray, text_size=size.small) : na
+d30 = drawDash ? table.cell(dash, 0, 3, "RSI 1H", text_color=color.silver, text_size=size.small) : na
+d31 = drawDash ? table.cell(dash, 1, 3, f_n(rsiNow), text_color=color.white, text_size=size.small) : na
+d32 = drawDash ? table.cell(dash, 2, 3, "RET24 " + str.tostring(math.round(ret24 * 10) / 10) + "%", text_color=math.abs(ret24) > cascadePct ? color.orange : color.gray, text_size=size.small) : na
+d40 = drawDash ? table.cell(dash, 0, 4, "CONFLUENCIA S/R", text_color=color.silver, text_size=size.small) : na
+d41 = drawDash ? table.cell(dash, 1, 4, confTxt, text_color=f_gradeCol(gNow), text_size=size.small) : na
+d42 = drawDash ? table.cell(dash, 2, 4, "PLENA/FORTE arma", text_color=color.gray, text_size=size.small) : na
+d50 = drawDash ? table.cell(dash, 0, 5, "CANDIDATA", text_color=color.silver, text_size=size.small) : na
+d51 = drawDash ? table.cell(dash, 1, 5, candTxt, text_color=candOn ? color.yellow : color.gray, text_size=size.small) : na
+d52 = drawDash ? table.cell(dash, 2, 5, candOn ? "confirma no prox. fechamento" : "-", text_color=color.gray, text_size=size.small) : na
+d60 = drawDash ? table.cell(dash, 0, 6, "CONFIRMACAO", text_color=color.silver, text_size=size.small) : na
+d61 = drawDash ? table.cell(dash, 1, 6, lastConfirm == 2 ? "FORTE" : lastConfirm == 1 ? "FRACA" : "-", text_color=lastConfirm == 2 ? color.lime : lastConfirm == 1 ? color.yellow : color.gray, text_size=size.small) : na
+d62 = drawDash ? table.cell(dash, 2, 6, "ctx candidata " + (candOn ? f_n(candCtx) : "-"), text_color=color.gray, text_size=size.small) : na
+d70 = drawDash ? table.cell(dash, 0, 7, "CICLO", text_color=color.silver, text_size=size.small) : na
+d71 = drawDash ? table.cell(dash, 1, 7, cycTxt, text_color=cycOn ? color.white : color.gray, text_size=size.small) : na
+d72 = drawDash ? table.cell(dash, 2, 7, "camadas " + str.tostring(filledNow) + "/4", text_color=color.gray, text_size=size.small) : na
+d80 = drawDash ? table.cell(dash, 0, 8, "GUARDAS", text_color=color.silver, text_size=size.small) : na
+d81 = drawDash ? table.cell(dash, 1, 8, guardTxt, text_color=color.white, text_size=size.small) : na
+d82 = drawDash ? table.cell(dash, 2, 8, "dia " + str.tostring(math.round(dayPnlPct * 10) / 10) + "% marg.", text_color=dayPnlPct <= dayGuardPct ? color.orange : color.gray, text_size=size.small) : na
+d90 = drawDash ? table.cell(dash, 0, 9, "ULTIMO RESULTADO", text_color=color.silver, text_size=size.small) : na
+d91 = drawDash ? table.cell(dash, 1, 9, lastOutcomeF > 0 ? f_outTxt(int(lastOutcomeF)) + " " + str.tostring(math.round(lastExitPnl * 10) / 10) + "% marg." : "-", text_color=lastOutcomeF == 3 ? color.red : lastOutcomeF > 0 ? color.lime : color.gray, text_size=size.small) : na
+d92 = drawDash ? table.cell(dash, 2, 9, "decisao: 1H fechado", text_color=color.gray, text_size=size.small) : na
+d100 = drawDash ? table.cell(dash, 0, 10, "GRAFICO: " + timeframe.period, text_color=color.silver, text_size=size.small) : na
+d101 = drawDash ? table.cell(dash, 1, 10, "nucleo 60 (fech.)", text_color=color.orange, text_size=size.small) : na
+d102 = drawDash ? table.cell(dash, 2, 10, "estilo: VI + Colheitadeira", text_color=color.gray, text_size=size.small) : na

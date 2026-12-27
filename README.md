@@ -157,3 +157,19 @@ trading/
 node --check engine.js && node --check app.js
 node -e "const {analyze}=require('./engine.js'); console.log('ok')"
 ```
+
+## 📈 Indicador Pine (TradingView)
+
+`pine/btc_institutional_vision.pine` leva a mesma lógica do app para o
+gráfico da TradingView: **decisão sempre no candle fechado de 1H** (o
+timeframe do gráfico é só visual — sem repaint), Extremômetro → candidata a
+topo/fundo (contexto + confluência S/R) → confirmação no ponto exato →
+escada Colheitadeira com guardas. Plota as operações em **caixas estilo
+foto** (verde = entrada→alvo na zona oposta, vermelho = entrada→disjuntor),
+as zonas S/R atuais, a linha da extrema da candidata, setas
+VENDA/COMPRA, dashboard e alertas.
+
+Para usar: TradingView → gráfico do BTCUSDT → **Pine Editor** → novo
+indicador em branco → colar o código → **Adicionar ao gráfico**. As
+divergências em relação ao app web (fills por barra de 1H, guarda diária em
+% da margem) estão documentadas no cabeçalho do arquivo.
