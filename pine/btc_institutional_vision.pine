@@ -187,12 +187,12 @@ f_targetMid(zMidF, price, dirS) =>
     best
 
 // Monta as zonas a partir dos niveis de swing (port de detectSRZones)
-// retorna [zTopF, zBotF, zMidF, zTouchF] ordenados por mid crescente
-f_buildZones(lvPxF, lvBarI, atrRef, curBar) =>
-    zTopF = array.new_float()
-    zBotF = array.new_float()
-    zMidF = array.new_float()
-    zTouchF = array.new_int()
+// preenche zTopF/zBotF/zMidF/zTouchF (ordenados por mid crescente)
+f_buildZones(lvPxF, lvBarI, atrRef, curBar, zTopF, zBotF, zMidF, zTouchF) =>
+    array.clear(zTopF)
+    array.clear(zBotF)
+    array.clear(zMidF)
+    array.clear(zTouchF)
     n = array.size(lvPxF)
     if n >= 4 and atrRef > 0 and curBar >= 60
         tol = tolMult * atrRef
@@ -273,12 +273,12 @@ f_buildZones(lvPxF, lvBarI, atrRef, curBar) =>
                             za = array.get(sTouch, b2)
                             array.set(sTouch, b2, array.get(sTouch, b2 + 1))
                             array.set(sTouch, b2 + 1, za)
-            zTopF := sTop
-            zBotF := sBot
-            zTouchF := sTouch
             for q2 = 0 to m - 1
+                array.push(zTopF, array.get(sTop, q2))
+                array.push(zBotF, array.get(sBot, q2))
+                array.push(zTouchF, array.get(sTouch, q2))
                 array.push(zMidF, (array.get(sTop, q2) + array.get(sBot, q2)) / 2.0)
-    [zTopF, zBotF, zMidF, zTouchF]
+    zTopF
 
 // Contexto do movimento (port de topContextAt): retorna score 0..100
 f_contextAt(highS, lowS, rsiS, histS, atrP, dirS, legPctNow, zTopF, zBotF) =>
@@ -347,9 +347,6 @@ f_stagePt(dirS, o, h, l, c, atrNow, zTopF, zBotF, zMidF, zTouchF, legPctNow, hig
 // A maquina de estados so avanca em barra de 1H FECHADA.
 // ==========================================
 f_core() =>
-    max_bars_back(high, 120)
-    max_bars_back(low, 120)
-    max_bars_back(close, 120)
     // ----- series base 1H (iguais ao engine.js) -----
     rsiV = ta.rsi(close, 14)
     bbMid = ta.sma(close, bbLen)
@@ -358,8 +355,6 @@ f_core() =>
     bbL = bbMid - bbMult * bbSd
     ema20v = ta.ema(close, 20)
     [macdLine, sigLine, histLine] = ta.macd(close, 12, 26, 9)
-    max_bars_back(rsiV, 120)
-    max_bars_back(histLine, 120)
     atrV = ta.sma(ta.tr, 14)
     valid = not na(rsiV) and not na(bbU) and not na(ema20v)
     zsc = not na(bbSd) and bbSd > 0 ? (close - bbMid) / bbSd : 0.0
@@ -478,6 +473,8 @@ f_core() =>
     exitPnlF = 0.0
     newStage = false
     stageDirS = 0
+    phNow = ta.pivothigh(high, swingL, swingL)
+    plNow = ta.pivotlow(low, swingL, swingL)
     if barstate.isconfirmed
         // virada de dia (guarda diaria)
         dk = int(math.floor(time / 86400000))
@@ -491,8 +488,8 @@ f_core() =>
             if rsiV <= 60
                 gRearmShort := true
         // pivos de swing -> niveis das zonas
-        ph = ta.pivothigh(high, swingL, swingL)
-        pl = ta.pivotlow(low, swingL, swingL)
+        ph = phNow
+        pl = plNow
         if not na(ph)
             array.push(lvPx, ph)
             array.push(lvBar, bar_index - swingL)
@@ -506,7 +503,7 @@ f_core() =>
             array.shift(lvBar)
         atrRef = not na(atrV) and atrV > 0 ? atrV : close * 0.003
         if zonesDirty
-            [zTopF, zBotF, zMidF, zTouchF] := f_buildZones(lvPx, lvBar, atrRef, bar_index)
+            f_buildZones(lvPx, lvBar, atrRef, bar_index, zTopF, zBotF, zMidF, zTouchF)
             zonesDirty := false
         // ----- gerencia do ciclo ativo (fills e saidas) -----
         if cycOn
@@ -572,7 +569,7 @@ f_core() =>
             trigDir = trigOB ? -1 : trigOS ? 1 : 0
             trigScoreNow = trigDir < 0 ? scoreOB : trigDir > 0 ? scoreOS : 0.0
             if trigDir != 0 and zonesDirty
-                [zTopF, zBotF, zMidF, zTouchF] := f_buildZones(lvPx, lvBar, atrRef, bar_index)
+                f_buildZones(lvPx, lvBar, atrRef, bar_index, zTopF, zBotF, zMidF, zTouchF)
                 zonesDirty := false
             // expira: idade ou flush ja passou
             if candOn
@@ -721,10 +718,8 @@ var int lastArmT = na
 var int lastExitT = na
 newArm = armEv and (na(lastArmT) or armTime != lastArmT)
 newExit = exitEv and (na(lastExitT) or exitTime != lastExitT)
-if newArm
-    lastArmT := armTime
-if newExit
-    lastExitT := exitTime
+lastArmT := newArm ? armTime : lastArmT
+lastExitT := newExit ? exitTime : lastExitT
 if showOps and newArm
     if not na(opProfit)
         box.delete(opProfit)
@@ -769,8 +764,7 @@ if showCand and not candOn and not na(candLn)
 
 var int lastStageT = na
 newStageMark = newStage and (na(lastStageT) or candTime != lastStageT)
-if newStageMark
-    lastStageT := candTime
+lastStageT := newStageMark ? candTime : lastStageT
 plotshape(showArmMarks and newArm and armDirS < 0, title="VENDA (confirmada)", style=shape.triangledown, location=location.abovebar, color=color.red, size=size.normal, text="VENDA")
 plotshape(showArmMarks and newArm and armDirS > 0, title="COMPRA (confirmada)", style=shape.triangleup, location=location.belowbar, color=color.lime, size=size.normal, text="COMPRA")
 plotshape(showArmMarks and newStageMark and stageDirS < 0, title="TOPO em formacao", style=shape.diamond, location=location.abovebar, color=color.yellow, size=size.tiny, text="TOPO?")
