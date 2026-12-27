@@ -80,5 +80,9 @@ ck('backtest: baseline buy&hold calculado', bt.buyHoldPct == null || Number.isFi
 const btFlat = E.btiBacktest(flat, {});
 ck('backtest: série sem extremo => zero setups (qualidade > quantidade)', btFlat.setups === 0 && btFlat.trades === 0);
 
+const rejOut = [];
+E.btiBacktest(cs, { trendsFn: () => ({ d1: -1, h4: -1, h1: -1 }), minScore: 99, rejectedOut: rejOut });
+ck('rejeitadas: tentativas barradas são registradas com motivo', rejOut.length >= 1 && rejOut.every(r => r.status === 'REJEITADO' && typeof r.reason === 'string' && r.reason.length > 0));
+
 console.log(failures ? `\n${failures} FALHA(S)` : '\nTODOS OK');
 process.exit(failures ? 1 : 0);
