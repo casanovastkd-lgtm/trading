@@ -28,7 +28,7 @@ const PREF_KEY = 'biv_prefs_v1', JR_KEY = 'biv_journal_v1';
 const state = {
   symbol: 'BTCUSDT', tf: COLH_TF, swing: SWING, limit: 300,
   overlays: { ob: true, fvg: true, liq: true, bos: true, ema: true, vwap: true, bb: true, ema20: true, flush: true, sr: true },
-  srZones: [], btiEval: null, btiStats: null, btiClean: [], btiStatsKey: 0, btiTs: 0, ws: null, wsTf: null, wsTimer: null, btiHistFilter: 'ALL', btiJournalView: [],
+  srZones: [], btiEval: null, btiStats: null, btiClean: [], btiStatsKey: 0, btiTs: 0, ws: null, wsTf: null, wsTimer: null, btiHistFilter: 'ALL', btiJournalView: [], btiZonesKey: 0, bti15m: null, btiSrCompare: null,
   cycleMargin: 200, colh: null, colhInfo: null,
   alertsOn: false, autoSec: VIGIL_SEC, loading: false,
   candles: [], result: null, results: {}, bySymbol: {}, multi: [], ticker: null,
@@ -287,13 +287,21 @@ function updateChart(res) {
     chip.className = 'chart-call mono';
   }
   if (state.overlays.sr && state.srZones && state.srZones.length) {
+    // Motor v2: só zonas FORTE/PLENA perto do preço (2 acima + 2 abaixo + a que contém o preço)
     const pxNow = c[c.length - 1].close;
-    [...state.srZones].sort((a, b) => Math.abs(a.mid - pxNow) - Math.abs(b.mid - pxNow)).slice(0, 6).forEach(z => {
-      const isRes = z.mid >= pxNow;
-      const col = isRes ? 'rgba(246,70,93,0.5)' : 'rgba(14,203,129,0.5)';
+    const zs = state.srZones.filter(z => z.strength >= 48);
+    const byDist = (a, b) => Math.abs(a.mid - pxNow) - Math.abs(b.mid - pxNow);
+    const showZ = [...zs.filter(z => z.state === 'DENTRO').slice(0, 1),
+      ...zs.filter(z => z.mid >= pxNow).sort(byDist).slice(0, 2),
+      ...zs.filter(z => z.mid < pxNow).sort(byDist).slice(0, 2)];
+    showZ.forEach(z => {
+      let isRes = z.mid >= pxNow;
+      if (z.flipped) isRes = !isRes;
+      const col = z.broken ? 'rgba(148,163,184,0.5)' : isRes ? 'rgba(246,70,93,0.42)' : 'rgba(14,203,129,0.42)';
+      const lbl = z.broken ? 'ROMPIDA' : (z.flipped ? 'INVERSÃO ' : '') + (isRes ? 'RESIST' : 'SUPORTE') + '·' + z.originTf + '·' + z.strength;
       addLine(z.top, col, '', LS.Dotted, false);
       addLine(z.bottom, col, '', LS.Dotted, false);
-      addLine(z.mid, col, isRes ? 'RESIST' : 'SUPORTE', LS.Dashed, false);
+      addLine(z.mid, col, lbl, LS.Dashed, false);
     });
   }
   if (state.overlays.liq) {
@@ -488,22 +496,34 @@ async function updateBTI(refCandles) {
         const c = await fetchKlines('BTCUSDT', COLH_TF, 1000);
         if (c && c.length > 120) state.btiClean = c;
       } catch (e) {}
+      try {
+        const c15 = await fetchKlines('BTCUSDT', '15m', 500);
+        if (c15 && c15.length > 100) state.bti15m = c15.slice(0, -1); // só fechados: refinamento de banda
+      } catch (e) {}
       state.btiTs = Date.now();
     }
     const src = state.btiClean.length > 120 ? state.btiClean : (refCandles || []);
     const cs = src.slice(0, -1); // só fechadas
     if (cs.length < 120) { state.btiEval = null; return; }
+    // FONTE ÚNICA de zonas: motor v2 sobre candles FECHADOS — o gráfico desenha
+    // exatamente as zonas que a decisão usa (fim da divergência com candle em formação)
+    const zKey = cs[cs.length - 1].time;
+    if (zKey !== state.btiZonesKey) {
+      state.srZones = srMtfZones(cs, { candles15m: state.bti15m || null });
+      state.btiZonesKey = zKey;
+    }
     const trendsFn = btiTrendsFnFor(cs);
     const rejected = [];
-    const setups = btiFindSetups(cs, { trendsFn, rejectedOut: rejected });
+    const setups = btiFindSetups(cs, { trendsFn, rejectedOut: rejected, candles15m: state.bti15m || null });
     const last = setups.length ? setups[setups.length - 1] : null;
     // journal operacional (paper): validados + rejeitados, deduplicados por tempo+direção
     const journal = loadBtiJournal();
     const jAdd = rec => { if (!journal.some(s2 => s2.time === rec.time && s2.dir === rec.dir)) journal.push(Object.assign({}, rec)); };
     rejected.forEach(jAdd);
+    const lastIsNew = last ? !journal.some(s2 => s2.time === last.time && s2.dir === last.dir) : false;
+    setups.forEach(jAdd); // TODOS os setups novos entram no journal (não só o último)
     if (last) {
-      const isNew = !journal.some(s2 => s2.time === last.time && s2.dir === last.dir);
-      jAdd(last);
+      const isNew = lastIsNew;
       if (isNew && state.alertsOn) {
         beep();
         toast('🎯 BTI — sinal validado', `${last.dir} · score ${last.score} (${last.band}) · entrada $${fmtP(last.entry)} · stop $${fmtP(last.stop)} · alvo $${fmtP(last.target)} · R:R 1:${last.rr.toFixed(2)}`, last.dir === 'LONG' ? 'long' : 'short');
@@ -521,6 +541,7 @@ async function updateBTI(refCandles) {
     if (key !== state.btiStatsKey) {
       state.btiStats = btiBacktest(cs, { trendsFn });
       state.btiCompare = btiCompareTiming(cs, { trendsFn });
+      try { state.btiSrCompare = srCompareSystems(cs, { trendsFn, candles15m: state.bti15m || null }); } catch (e) { state.btiSrCompare = null; }
       state.btiStatsKey = key;
     }
     renderBTI();
@@ -550,7 +571,10 @@ function renderBTI() {
     const ev = state.btiEval;
     if (!ev || !ev.setup) {
       if (stEl) { stEl.textContent = 'AGUARDANDO OPORTUNIDADE — NÃO OPERAR'; stEl.className = 'bti-opp-state'; }
-      if (subEl) subEl.textContent = 'Nenhuma configuração validada (score ≥75, S/R PLENA/FORTE e sem bloqueios) no histórico recente.';
+      const zIn = (state.srZones || []).find(z => z.state === 'DENTRO' && z.strength >= 48);
+      if (subEl) subEl.textContent = zIn
+        ? `Preço DENTRO de zona de ${zIn.mid >= (price || 0) ? 'resistência' : 'suporte'} ${zIn.grade} (origem ${zIn.originTf} · força ${zIn.strength} · ${zIn.reactions} reações) — região de interesse, NÃO é sinal: aguardando rejeição/sweep e gatilho de execução.`
+        : 'Nenhuma configuração validada (score ≥75, S/R PLENA/FORTE e sem bloqueios) no histórico recente.';
       if (fillEl) fillEl.style.width = '0%';
       set('btiScore', '—'); set('btiEntry', '—'); set('btiStop', '—'); set('btiTarget', '—'); set('btiRR', '—'); set('btiValid', '—');
       if (prosEl) prosEl.innerHTML = '';
@@ -569,7 +593,7 @@ function renderBTI() {
         : ev.status === 'ATIVO' ? 'sem validade — aguarda TP/SL'
         : ev.status === 'AGUARDANDO' ? `${Math.max(0, Math.round((s2.validUntilTime - lastT) / 3600000))}h p/ tocar a entrada`
         : 'encerrada em ' + (s2.exitTime ? new Date(s2.exitTime).toLocaleString('pt-BR') : '—');
-      if (subEl) subEl.textContent = `${s2.band} · regime ${s2.regime} · sinal em ${new Date(s2.time).toLocaleString('pt-BR')} · alvo pela ${s2.targetSrc === 'ZONA_OPOSTA' ? 'zona oposta' : 'múltiplo R'}` + (ev.status === 'EM_FORMACAO' ? ' · plano provisório — recalcula no gatilho' : s2.triggerKind ? ` · gatilho ${s2.triggerKind} (modo ${s2.mode || s2.execMode || '—'})` : '');
+      if (subEl) subEl.textContent = `${s2.band} · regime ${s2.regime} · sinal em ${new Date(s2.time).toLocaleString('pt-BR')} · alvo pela ${s2.targetSrc === 'ZONA_OPOSTA' ? 'zona oposta' : 'múltiplo R'}` + (s2.zoneStrength != null ? ` · zona $${fmtP(s2.zoneMid)} força ${s2.zoneStrength} (${s2.zoneOriginTf})` : '') + (s2.liqSweep ? ` · sweep ${s2.liqSweep.side}` : '') + (ev.status === 'EM_FORMACAO' ? ' · plano provisório — recalcula no gatilho' : s2.triggerKind ? ` · gatilho ${s2.triggerKind} (modo ${s2.mode || s2.execMode || '—'})` : '');
       if (fillEl) fillEl.style.width = s2.score + '%';
       set('btiScore', `${s2.score}/100 · ${s2.band}`);
       set('btiEntry', '$' + fmtP(s2.entry));
@@ -592,12 +616,13 @@ function renderBTI() {
       const execDone = s3 && (ev.status === 'ATIVO' || ev.status === 'LUCRO' || ev.status === 'PREJUIZO');
       const steps = s3 ? [
         ['CONTEXTO', true, s3.regime],
-        ['REGIÃO S/R', true, s3.srGrade],
+        ['REGIÃO S/R', true, s3.srGrade + (s3.zoneStrength != null ? '·' + s3.zoneStrength : '')],
+        ['LIQUIDEZ', !!s3.liqSweep, s3.liqSweep ? ('sweep ' + s3.liqSweep.side) : 'sem captura'],
         ['GATILHO', s3.extScore >= 70, s3.extScore + '/100'],
         ['CONFIRMAÇÃO', true, s3.confirmStrength || 'rejeição'],
         ['EXECUÇÃO', execDone, ev.status === 'EM_FORMACAO' ? 'aguardando gatilho' : (s3.triggerKind || ev.status)],
         ['ENTRADA', execDone, execDone ? ('$' + fmtP(s3.entry)) : '—'],
-      ] : [['CONTEXTO', true, regimeTxt], ['REGIÃO S/R', false, '—'], ['GATILHO', false, '—'], ['CONFIRMAÇÃO', false, '—'], ['EXECUÇÃO', false, '—'], ['ENTRADA', false, '—']];
+      ] : [['CONTEXTO', true, regimeTxt], ['REGIÃO S/R', false, '—'], ['LIQUIDEZ', false, '—'], ['GATILHO', false, '—'], ['CONFIRMAÇÃO', false, '—'], ['EXECUÇÃO', false, '—'], ['ENTRADA', false, '—']];
       pipeEl.innerHTML = steps.map((st2, ix) => `<span class="bti-pipe-step ${st2[1] ? 'done' : ''}">${ix + 1}. ${st2[0]}<small>${st2[2]}</small></span>`).join('<span class="bti-pipe-arrow">→</span>');
     }
     const st = state.btiStats, stEl2 = $('btiStats'), calEl = $('btiCalib');
@@ -608,6 +633,7 @@ function renderBTI() {
           `LONG ${st.byDir.LONG.n} ops (${st.byDir.LONG.winrate != null ? st.byDir.LONG.winrate + '%' : '—'}) · SHORT ${st.byDir.SHORT.n} ops (${st.byDir.SHORT.winrate != null ? st.byDir.SHORT.winrate + '%' : '—'})<br>` +
           `${Object.entries(st.byRegime || {}).map(([r2, m2]) => `${r2}: ${m2.n} ops · expectancy ${m2.expectancyR}R`).join(' · ')}<br>` +
           (state.btiCompare ? `Timing A→D: ops ${state.btiCompare.A.trades}→${state.btiCompare.D.trades} · expectancy ${state.btiCompare.A.metrics.expectancyR}R→${state.btiCompare.D.metrics.expectancyR}R · MAE médio ${state.btiCompare.A.metrics.maeRMean}R→${state.btiCompare.D.metrics.maeRMean}R · PF ${state.btiCompare.A.metrics.profitFactor}→${state.btiCompare.D.metrics.profitFactor}<br>` : '') +
+          (state.btiSrCompare ? `S/R A→D (legado→pivôs→+volume/MTF→+liquidez): ops ${state.btiSrCompare.A.trades}→${state.btiSrCompare.B.trades}→${state.btiSrCompare.C.trades}→${state.btiSrCompare.D.trades} · PF ${state.btiSrCompare.A.metrics.profitFactor}→${state.btiSrCompare.B.metrics.profitFactor}→${state.btiSrCompare.C.metrics.profitFactor}→${state.btiSrCompare.D.metrics.profitFactor} · expectancy ${state.btiSrCompare.A.metrics.expectancyR}R→${state.btiSrCompare.D.metrics.expectancyR}R · MAE ${state.btiSrCompare.A.metrics.maeRMean}R→${state.btiSrCompare.D.metrics.maeRMean}R<br>` : '') +
           `<span class="muted">2ª metade (fora da 1ª): ${st.secondHalf.n} ops · expectancy ${st.secondHalf.expectancyR}R. Custos de 0,14% (round-trip+slippage) já descontados.</span>`
         : 'Sem operações fechadas no histórico carregado — qualidade acima de quantidade.';
     }
@@ -1509,7 +1535,7 @@ async function load() {
     });
     state._lastEpoch1h = epochs['BTCUSDT|1h'] || 0;
     const ref1hNow = bySymbol.BTCUSDT && bySymbol.BTCUSDT[COLH_TF];
-    state.srZones = ref1hNow ? detectSRZones(ref1hNow.candles) : [];
+    // state.srZones agora vem de updateBTI: motor v2 sobre candles fechados (fonte única).
     const byTf = bySymbol[state.symbol] || {};
     state.bySymbol = bySymbol;
     colheitaCycle(bySymbol, closedBySymbol, epochs, ticker ? ticker.lastPrice : null); // núcleo 1h ANTES de cobrar o TF em tela

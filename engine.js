@@ -891,6 +891,12 @@ function btiScoreSetup(p) {
   else if ((p.ctxScore || 0) < 30) cons.push(`Contexto fraco (${Math.round(p.ctxScore || 0)}/100)`);
   score += Math.round((p.extScore || 0) * 0.15);
   if ((p.extScore || 0) >= 70) pros.push(`Extremômetro ${Math.round(p.extScore)}/100`);
+  // Força estrutural da zona (motor v2) e captura de liquidez
+  if (p.zoneStrength != null) {
+    if (p.zoneStrength >= 65) { score += 6; pros.push(`Zona forte (relevância ${Math.round(p.zoneStrength)})${p.zoneOriginTf && p.zoneOriginTf !== '1h' ? ' · origem ' + p.zoneOriginTf : ''}`); }
+    else if (p.zoneStrength >= 48) score += 3;
+  }
+  if (p.liqSweep) { score += 6; pros.push('Captura de liquidez (sweep) na zona antes da rejeição'); }
   // Hierarquia multi-TF: 1D manda mais, 4H estrutura, 1H confirma (pesos caem no RANGE)
   const rangeMode = p.regime === 'RANGE';
   const wD = rangeMode ? 5 : 10, w4 = rangeMode ? 5 : 10, w1 = rangeMode ? 3 : 5;
@@ -1072,20 +1078,78 @@ function btiTradeR(setup, exitPrice, feePct) {
 // (Extremômetro+S/R -> confirmação de rejeição) + score contextual ≥ minScore
 // e sem bloqueios. opts: {trendsFn(idx)->{d1,h4,h1}, minScore, validityBars, rr, withOutcome}
 function btiFindSetups(candles, opts) {
-  const o = Object.assign({ minScore: 75, validityBars: 48, rr: 2, withOutcome: true, trendsFn: null, execMode: 'D', gateBars: 36 }, opts || {});
+  const o = Object.assign({ minScore: 75, validityBars: 48, rr: 2, withOutcome: true, trendsFn: null, execMode: 'D', gateBars: 36, srMode: 'D', zoneCooldownBars: 48, candles15m: null }, opts || {});
   const HH = 3600000;
   const ind = extremeIndicators(candles);
   const hist = ind.macd ? ind.macd.hist : [];
   const volSma = candles.map((c, i) => i >= 20 ? candles.slice(i - 20, i).reduce((a, k) => a + (k.volume || 0), 0) / 20 : null);
   const ret24 = i => (i >= 24 && candles[i - 24].close > 0) ? (candles[i].close / candles[i - 24].close - 1) * 100 : null;
+  const legacySR = o.srMode === 'A';
+  const zonesFor = idx => {
+    const win = candles.slice(Math.max(0, idx - 399), idx + 1);
+    if (legacySR) return detectSRZones(candles.slice(Math.max(0, idx - 299), idx + 1));
+    if (o.srMode === 'B') return srBuildZones(win, { L: 5, tf: '1h' });
+    return srMtfZones(win, { candles15m: o.candles15m || null });
+  };
+  // Anti-repetição: zona operada fica bloqueada até o preço sair da banda por
+  // >=1,5xATR (nova disputa) OU vencer o cooldown — fim dos SHORTs repetidos
+  // no mesmo ponto do gráfico enquanto o preço orbita a mesma resistência.
+  const zoneBlocks = new Map();
+  const zoneKey = (dir, zone, atr) => dir + '|' + Math.round(zone.mid / Math.max(1, 0.5 * (atr || zone.width || 1)));
+  const isZoneBlocked = (dir, zone, atrI) => {
+    let hit = false;
+    zoneBlocks.forEach(b => {
+      if (hit || b.dir !== dir) return;
+      const overlap = Math.min(b.top, zone.top) - Math.max(b.bottom, zone.bottom);
+      const refW = Math.min(b.top - b.bottom, zone.top - zone.bottom);
+      if (overlap > 0.5 * refW) hit = true;
+      // clusters vizinhos (~2,5xATR) são a mesma região disputada: a banda
+      // estreita de cada ataque não se sobrepõe, mas o ponto do gráfico é o mesmo
+      else if (atrI > 0 && Math.abs(b.mid - zone.mid) <= 2.5 * atrI) hit = true;
+      else if (Math.abs(b.mid - zone.mid) <= 1.0 * Math.max(b.top - b.bottom, zone.top - zone.bottom)) hit = true;
+    });
+    return hit;
+  };
+  const releaseBlocks = idx => {
+    const c = candles[idx], atrI = ind.atr[idx] || 0;
+    zoneBlocks.forEach((b, k) => {
+      // Lado "externo" da zona operada: resistência vendida (SHORT) libera só
+      // quando o preço FECHA acima da banda por >=1,5xATR (rompeu p/ cima —
+      // nova disputa); suporte comprado (LONG), o espelho. O lucro rumo ao
+      // alvo NÃO libera: repetir o mesmo sinal no mesmo ponto é o defeito.
+      if (b.dir === 'SHORT' && c.close > b.top + 1.5 * atrI) b.left = true;
+      if (b.dir === 'LONG' && c.close < b.bottom - 1.5 * atrI) b.left = true;
+      if (idx > b.untilIdx && b.left) zoneBlocks.delete(k);
+      else if (idx > b.untilIdx + 240) zoneBlocks.delete(k); // teto de segurança
+    });
+  };
   const stageAt = (idx, dir, score) => {
     const cnd = candles[idx];
-    const win = candles.slice(Math.max(0, idx - 299), idx + 1);
-    const zones = detectSRZones(win);
-    const conf = srConfluence(zones, cnd.close, dir, ind.atr[idx] || 0, { lo: cnd.low, hi: cnd.high });
+    const zones = zonesFor(idx);
+    const atrI = ind.atr[idx] || 0;
+    const conf = legacySR
+      ? srConfluence(zones, cnd.close, dir, atrI, { lo: cnd.low, hi: cnd.high })
+      : srConfluence2(zones, { lo: cnd.low, hi: cnd.high }, dir, atrI);
     if (conf.grade !== 'PLENA' && conf.grade !== 'FORTE') return null;
     const ctx = topContextAt(candles, ind, idx, dir, zones);
-    return { dir, idx, score, contextScore: ctx.score, conf, atr: ind.atr[idx] || 0 };
+    const zc = conf.zone;
+    // Liquidez (modo D): captura de liquidez recente na zona reforça; sem sweep
+    // nem rejeição e zona apenas FORTE-baixa, a hipótese não arma.
+    let liqSweep = null;
+    if (!legacySR && zc && zc.sweeps) {
+      liqSweep = zc.sweeps.filter(sv => Math.abs(sv.idx - idx) <= 12 &&
+        Math.abs(sv.zoneMid - zc.mid) <= Math.max(0.75 * atrI, zc.width)).slice(-1)[0] || null;
+    }
+    if (o.srMode === 'D' && !legacySR && !liqSweep && !ctx.swept && zc && zc.strength < 65) return null;
+    let blocked = !legacySR && zc ? isZoneBlocked(dir, zc, atrI) : false;
+    if (!blocked && !legacySR && zc) {
+      // Repetição pelo PREÇO: novo candidato a <1,25xATR da entrada anterior
+      // na mesma direção, dentro do cooldown = mesmo ponto do gráfico.
+      zoneBlocks.forEach(b => {
+        if (!blocked && b.dir === dir && b.entry != null && Math.abs(cnd.close - b.entry) <= 1.25 * (atrI || 1)) blocked = true;
+      });
+    }
+    return { dir, idx, score, contextScore: ctx.score, conf, atr: atrI, zones, liqSweep, sweaptCtx: ctx.swept, blocked };
   };
   const gradeNum = g => g === 'PLENA' ? 3 : g === 'FORTE' ? 2 : g === 'FRACA' ? 1 : 0;
   const out = [];
@@ -1101,24 +1165,56 @@ function btiFindSetups(candles, opts) {
       const retraced = cand.dir === 'SHORT' ? (cc0.high - c.close) / cc0.high * 100 : (c.close - cc0.low) / cc0.low * 100;
       if (i - cand.idx > 12 || retraced > 3.5) cand = null;
     }
+    releaseBlocks(i);
     if (cand && trig && trig.dir === cand.dir) {
       const cc0 = candles[cand.idx];
       if (trig.dir === 'SHORT' ? c.high > cc0.high : c.low < cc0.low) {
-        cand = stageAt(i, trig.dir, trig.score) || cand;
+        const rearms = (cand.rearms || 0) + 1;
+        if (rearms > 2) { cand = null; i++; continue; } // preço moendo a mesma extrema: não rearma infinito
+        const nc = stageAt(i, trig.dir, trig.score);
+        if (nc) { nc.rearms = rearms; cand = nc; }
         i++; continue;
       }
     }
     if (cand && trig && trig.dir !== cand.dir) cand = null;
-    if (!cand && trig) { cand = stageAt(i, trig.dir, trig.score); i++; continue; }
+    if (!cand && trig) {
+      cand = stageAt(i, trig.dir, trig.score);
+      if (cand && cand.blocked && o.rejectedOut) {
+        o.rejectedOut.push({
+          dir: cand.dir, time: c.time, confirmIdx: i, entry: c.close, stop: c.close, target: c.close,
+          rr: 0, riskPct: 0, rewardPct: 0, targetSrc: 'ANTI_REPETICAO', score: 0, band: 'NENHUMA',
+          blockers: ['Zona já operada recentemente — repetir o mesmo sinal no mesmo ponto é proibido (anti-repetição)'],
+          pros: [], cons: [], tfAlign: { d1: 0, h4: 0, h1: 0 }, regime: 'RANGE', volRegime: 'NORMAL',
+          srGrade: cand.conf.grade, ctxScore: cand.contextScore, extScore: cand.score,
+          confirmStrength: '—', status: 'REJEITADO', reason: 'anti-repetição: mesma zona já operada',
+        });
+        cand = null;
+      }
+      i++; continue;
+    }
     if (!cand) { i++; continue; }
+    if (cand.blocked) {
+      if (o.rejectedOut && !cand._rejLogged) {
+        cand._rejLogged = true;
+        o.rejectedOut.push({
+          dir: cand.dir, time: c.time, confirmIdx: i, entry: c.close, stop: c.close, target: c.close,
+          rr: 0, riskPct: 0, rewardPct: 0, targetSrc: 'ANTI_REPETICAO', score: 0, band: 'NENHUMA',
+          blockers: ['Zona já operada recentemente — repetir o mesmo sinal no mesmo ponto é proibido (anti-repetição)'],
+          pros: [], cons: [], tfAlign: { d1: 0, h4: 0, h1: 0 }, regime: cand.regime || 'RANGE', volRegime: 'NORMAL',
+          srGrade: cand.conf.grade, ctxScore: cand.contextScore, extScore: cand.score,
+          confirmStrength: '—', status: 'REJEITADO', reason: 'anti-repetição: mesma zona já operada',
+        });
+      }
+      cand = null; i++; continue;
+    }
     const cc = candles[cand.idx];
     const conf = confirmTop(cc, c, cand.dir);
     if (!conf.confirmed || (conf.strength !== 'Forte' && cand.contextScore < 50)) { i++; continue; }
     const r24 = ret24(i);
     if (r24 != null && Math.abs(r24) > 12) { i++; continue; } // mercado anormal: não opera (cascata)
     // plano (alvo recalculado da base real, como no ciclo ao vivo)
-    const zonesNow = detectSRZones(candles.slice(Math.max(0, i - 299), i + 1));
-    const tzArm = srTargetZone(zonesNow, c.close, cand.dir);
+    const zonesNow = legacySR ? detectSRZones(candles.slice(Math.max(0, i - 299), i + 1)) : (cand.zones && cand.zones.length ? cand.zones : zonesFor(i));
+    const tzArm = legacySR ? srTargetZone(zonesNow, c.close, cand.dir) : srTargetZone2(zonesNow, c.close, cand.dir);
     const plan = btiPlan({ entry: c.close, dir: cand.dir, zone: cand.conf.zone, tzMid: tzArm ? tzArm.mid : null, atr: cand.atr || ind.atr[i] || 0, rr: o.rr });
     const reg = btiRegime(candles, ind, i);
     const tr = o.trendsFn ? o.trendsFn(i) : { d1: 0, h4: 0, h1: 0 };
@@ -1131,6 +1227,9 @@ function btiFindSetups(candles, opts) {
       confGrade: gradeNum(cand.conf.grade), zoneRole: cand.conf.zone ? cand.conf.role : null,
       ctxScore: cand.contextScore, extScore: cand.score,
       macdTurn, volMult, stretchPct: reg ? reg.stretchPct : 0, rr: plan.rr,
+      zoneStrength: cand.conf.zone ? cand.conf.zone.strength : null,
+      zoneOriginTf: cand.conf.zone ? cand.conf.zone.originTf : null,
+      liqSweep: !!cand.liqSweep,
     });
     if (sc.score < o.minScore || sc.blockers.length) {
       if (o.rejectedOut && !cand._rejLogged) {
@@ -1158,6 +1257,14 @@ function btiFindSetups(candles, opts) {
       score: sc.score, band: sc.band, pros: sc.pros, cons: sc.cons, blockers: sc.blockers, tfAlign: sc.tfAlign,
       regime: reg ? reg.regime : 'RANGE', volRegime: reg ? reg.volRegime : 'NORMAL',
       srGrade: cand.conf.grade, ctxScore: cand.contextScore, extScore: cand.score,
+      srMode: o.srMode,
+      zoneMid: cand.conf.zone ? cand.conf.zone.mid : null,
+      zoneStrength: cand.conf.zone ? (cand.conf.zone.strength != null ? cand.conf.zone.strength : null) : null,
+      zoneOriginTf: cand.conf.zone ? cand.conf.zone.originTf : null,
+      zoneReactions: cand.conf.zone ? (cand.conf.zone.reactions != null ? cand.conf.zone.reactions : null) : null,
+      zoneFlipped: cand.conf.zone ? !!cand.conf.zone.flipped : false,
+      zoneBroken: cand.conf.zone ? !!cand.conf.zone.broken : false,
+      liqSweep: cand.liqSweep ? { idx: cand.liqSweep.idx, side: cand.liqSweep.side } : (cand.sweaptCtx ? { idx: cand.idx, side: cand.dir === 'SHORT' ? 'BSL' : 'SSL' } : null),
       confirmStrength: conf.strength,
       validUntilTime: c.time + o.validityBars * HH,
     };
@@ -1166,10 +1273,25 @@ function btiFindSetups(candles, opts) {
       Object.assign(setup, oc);
       setup.r = oc.filled && oc.exitPrice != null ? btiTradeR(setup, oc.exitPrice, o.feePct) : null;
       out.push(setup);
+      if (!legacySR && cand.conf.zone) {
+        const exitI = oc.exitIdx != null ? oc.exitIdx : i;
+        zoneBlocks.set(zoneKey(setup.dir, cand.conf.zone, cand.atr), {
+          dir: setup.dir, top: cand.conf.zone.top, bottom: cand.conf.zone.bottom, mid: cand.conf.zone.mid,
+          entry: setup.entry,
+          untilIdx: exitI + (o.zoneCooldownBars != null ? o.zoneCooldownBars : 48),
+        });
+      }
       cand = null;
       i = (oc.exitIdx != null ? oc.exitIdx + 1 : i + 1);
     } else {
       out.push(setup);
+      if (!legacySR && cand.conf.zone) {
+        zoneBlocks.set(zoneKey(setup.dir, cand.conf.zone, cand.atr), {
+          dir: setup.dir, top: cand.conf.zone.top, bottom: cand.conf.zone.bottom, mid: cand.conf.zone.mid,
+          entry: setup.entry,
+          untilIdx: i + (o.zoneCooldownBars != null ? o.zoneCooldownBars : 48),
+        });
+      }
       cand = null;
       i++;
     }
@@ -1248,6 +1370,332 @@ function btiCompareTiming(candles, opts) {
   return out;
 }
 
+// ---------------------------------------------------------------------------
+// MOTOR DE SUPORTE/RESISTÊNCIA v2 — reconstrução completa (v24).
+// Princípio: o BTC não respeita linhas do app; o motor identifica REGIÕES onde
+// o mercado historicamente disputou preço. Pivôs só "existem" após L barras
+// (confirmados, sem repaint); zonas nascem de agrupamento de pivôs relevantes
+// com largura ∝ volatilidade; força vem de REAÇÕES distintas (episódios de
+// disputa com deslocamento), volume das reações, recência e proeminência —
+// nunca da contagem bruta de toques. Tudo causal: srBuildZones(candles[0..t])
+// só usa informação disponível em t.
+// ---------------------------------------------------------------------------
+function srAtrRef(atrArr) {
+  const w = (atrArr || []).slice(-60).filter(v => v != null && v > 0).sort((x, y) => x - y);
+  return w.length ? w[Math.floor(w.length / 2)] : 0;
+}
+function srPivots(candles, L, atrArr) {
+  const n = candles.length, out = [];
+  const atrAt = i => (atrArr && atrArr[i]) || 0;
+  for (let i = L; i < n - L; i++) {
+    let isHigh = true, isLow = true;
+    for (let j = i - L; j <= i + L; j++) {
+      if (candles[j].high > candles[i].high) isHigh = false;
+      if (candles[j].low < candles[i].low) isLow = false;
+    }
+    if (!isHigh && !isLow) continue;
+    const type = isHigh ? 'high' : 'low';
+    const px = type === 'high' ? candles[i].high : candles[i].low;
+    // Proeminência clássica: distância ao extremo oposto dos dois lados.
+    let baseL = type === 'high' ? Infinity : -Infinity, baseR = type === 'high' ? Infinity : -Infinity;
+    for (let j = Math.max(0, i - L * 4); j < i; j++) baseL = type === 'high' ? Math.min(baseL, candles[j].low) : Math.max(baseL, candles[j].high);
+    for (let j = i + 1; j <= Math.min(n - 1, i + L * 4); j++) baseR = type === 'high' ? Math.min(baseR, candles[j].low) : Math.max(baseR, candles[j].high);
+    const base = type === 'high' ? Math.max(baseL, baseR) : Math.min(baseL, baseR);
+    const prom = isFinite(base) ? Math.abs(px - base) : 0;
+    // Deslocamento pós-pivô: até onde o preço foi na direção contrária depois dele.
+    let disp = 0;
+    for (let j = i + 1; j < n; j++) {
+      if (type === 'high') { disp = Math.max(disp, px - candles[j].low); if (candles[j].high >= px) break; }
+      else { disp = Math.max(disp, candles[j].high - px); if (candles[j].low <= px) break; }
+    }
+    out.push({ idx: i, time: candles[i].time, price: px, type, prom, dispAfter: disp, atr: atrAt(i), availIdx: i + L });
+  }
+  return out;
+}
+function srEpisodes(candles, z, atrArr) {
+  const eps = [];
+  let ep = null;
+  const atrAt = i => (atrArr && atrArr[i]) || z.width || 0;
+  for (let i = 0; i < candles.length; i++) {
+    const c = candles[i];
+    const touches = c.low <= z.top && c.high >= z.bottom;
+    if (!ep) {
+      if (touches) {
+        const prev = i > 0 ? candles[i - 1].close : null;
+        ep = { start: i, end: i, hi: c.high, lo: c.low, volSum: c.volume || 0, volN: 1,
+               fromBelow: prev != null && prev < z.bottom, fromAbove: prev != null && prev > z.top };
+      }
+      continue;
+    }
+    ep.end = i; ep.hi = Math.max(ep.hi, c.high); ep.lo = Math.min(ep.lo, c.low);
+    ep.volSum += c.volume || 0; ep.volN++;
+    const closedAbove = c.close > z.top, closedBelow = c.close < z.bottom;
+    if (!(closedAbove || closedBelow)) continue;
+    const outDir = closedAbove ? 1 : -1;
+    const atrE = atrAt(i) || 1;
+    let exc = 0, excIdx = i;
+    for (let j = i; j <= Math.min(candles.length - 1, i + 12); j++) {
+      const e = outDir > 0 ? candles[j].high - z.top : z.bottom - candles[j].low;
+      if (e > exc) { exc = e; excIdx = j; }
+    }
+    ep.outDir = outDir; ep.outIdx = i; ep.excIdx = excIdx; ep.dispAtr = exc / atrE;
+    const penTop = (ep.hi - z.top) / atrE, penBot = (z.bottom - ep.lo) / atrE;
+    ep.penTop = penTop; ep.penBot = penBot;
+    ep.swept = (ep.fromBelow && penTop > 0.2) || (ep.fromAbove && penBot > 0.2);
+    ep.rejectedClose = ep.swept; // varreu além da banda e o episódio encerrou de volta
+    if (ep.fromBelow && outDir < 0) ep.kind = ep.dispAtr >= 0.75 ? 'REACTION' : 'WEAK';
+    else if (ep.fromAbove && outDir > 0) ep.kind = ep.dispAtr >= 0.75 ? 'REACTION' : 'WEAK';
+    else if (ep.fromBelow && outDir > 0) ep.kind = ep.dispAtr >= 1.0 ? 'BREAK' : 'WEAK';
+    else if (ep.fromAbove && outDir < 0) ep.kind = ep.dispAtr >= 1.0 ? 'BREAK' : 'WEAK';
+    else ep.kind = ep.dispAtr >= 0.75 ? (ep.rejectedClose ? 'REACTION' : 'BREAK') : 'WEAK';
+    eps.push(ep); ep = null;
+  }
+  if (ep) { ep.outDir = 0; ep.outIdx = ep.end; ep.dispAtr = 0; ep.kind = 'OPEN'; ep.swept = false; ep.rejectedClose = false; eps.push(ep); }
+  return eps;
+}
+function srVolumeProfile(candles, opts) {
+  const o = Object.assign({ bars: 300, bins: 120, valuePct: 0.7 }, opts || {});
+  const win = (candles || []).slice(-o.bars);
+  if (win.length < 30) return null;
+  let lo = Infinity, hi = -Infinity;
+  win.forEach(c => { lo = Math.min(lo, c.low); hi = Math.max(hi, c.high); });
+  if (!(hi > lo)) return null;
+  const step = (hi - lo) / o.bins, vol = new Array(o.bins).fill(0);
+  win.forEach(c => {
+    const a = Math.max(0, Math.floor((c.low - lo) / step)), b = Math.min(o.bins - 1, Math.floor((c.high - lo) / step));
+    const cnt = Math.max(1, b - a + 1), share = (c.volume || 0) / cnt;
+    for (let k = a; k <= b; k++) vol[k] += share;
+  });
+  let poc = 0; for (let k = 1; k < o.bins; k++) if (vol[k] > vol[poc]) poc = k;
+  const total = vol.reduce((x, y) => x + y, 0);
+  let up = poc, dn = poc, acc = vol[poc];
+  while (acc < o.valuePct * total && (up < o.bins - 1 || dn > 0)) {
+    const vu = up < o.bins - 1 ? vol[up + 1] : -1, vd = dn > 0 ? vol[dn - 1] : -1;
+    if (vu >= vd) { up++; acc += vol[up]; } else { dn--; acc += vol[dn]; }
+  }
+  const mean = total / o.bins;
+  const nodes = [];
+  for (let k = 0; k < o.bins; k++) nodes.push({ lo: lo + k * step, hi: lo + (k + 1) * step, vol: vol[k], ratio: mean > 0 ? vol[k] / mean : 0 });
+  return {
+    poc: lo + (poc + 0.5) * step, vah: lo + (up + 1) * step, val: lo + dn * step,
+    nodes,
+    hvns: nodes.filter(x => x.ratio >= 1.5), lvns: nodes.filter(x => x.ratio <= 0.5),
+    bars: win.length,
+  };
+}
+function srBuildZones(candles, opts) {
+  const o = Object.assign({ L: 5, tf: '1h', minPromAtr: 0.8, minDispAtr: 1.0, tolAtr: 0.4, extAtr: 0.18, minWidthAtr: 0.3 }, opts || {});
+  if (!candles || candles.length < Math.max(40, o.L * 8)) return [];
+  const n = candles.length;
+  const atrArr = atrSMA(candles, 14);
+  const atrRef = srAtrRef(atrArr) || candles[n - 1].close * 0.003;
+  const pivots = srPivots(candles, o.L, atrArr).filter(p => {
+    const a = p.atr || atrRef;
+    const promOk = p.prom >= o.minPromAtr * a;
+    const dispOk = p.dispAfter >= o.minDispAtr * a || p.prom >= 1.6 * a;
+    return promOk && dispOk;
+  });
+  if (!pivots.length) return [];
+  const sorted = pivots.slice().sort((x, y) => x.price - y.price);
+  const tol = o.tolAtr * atrRef;
+  const clusters = [];
+  let cur = [sorted[0]];
+  for (let i = 1; i < sorted.length; i++) {
+    if (sorted[i].price - sorted[i - 1].price <= tol) cur.push(sorted[i]);
+    else { clusters.push(cur); cur = [sorted[i]]; }
+  }
+  clusters.push(cur);
+  const zones = [];
+  for (const cl of clusters) {
+    const promMax = Math.max.apply(null, cl.map(p => p.prom));
+    const singleBig = cl.length === 1 && promMax >= 2 * atrRef;
+    if (cl.length < 2 && !singleBig) continue;
+    let top = -Infinity, bottom = Infinity;
+    cl.forEach(p => { top = Math.max(top, p.price); bottom = Math.min(bottom, p.price); });
+    const ext = o.extAtr * atrRef;
+    top += ext; bottom -= ext;
+    const minW = o.minWidthAtr * atrRef, mid0 = (top + bottom) / 2;
+    if (top - bottom < minW) { top = mid0 + minW / 2; bottom = mid0 - minW / 2; }
+    const zone = { top, bottom, mid: (top + bottom) / 2, width: top - bottom, tf: o.tf, originTf: o.tf, tfs: [o.tf] };
+    const eps = srEpisodes(candles, zone, atrArr);
+    const reactions = eps.filter(e => e.kind === 'REACTION');
+    const breaks = eps.filter(e => e.kind === 'BREAK');
+    const lastClosed = eps.filter(e => e.kind !== 'OPEN').slice(-1)[0] || null;
+    zone.broken = !!(lastClosed && lastClosed.kind === 'BREAK');
+    // Inversão de polaridade: rompimento seguido de reação do outro lado segurando.
+    zone.flipped = false;
+    if (breaks.length) {
+      const bIdx = eps.indexOf(breaks[breaks.length - 1]);
+      if (eps.slice(bIdx + 1).some(e => e.kind === 'REACTION')) zone.flipped = true;
+    }
+    if (zone.flipped) zone.broken = false;
+    const avgDisp = reactions.length ? reactions.reduce((s, e) => s + e.dispAtr, 0) / reactions.length : 0;
+    let volRatio = 1;
+    if (reactions.length) {
+      const ratios = reactions.map(e => {
+        let s = 0, cN = 0;
+        for (let j = Math.max(0, e.outIdx - 50); j <= e.outIdx; j++) { s += candles[j].volume || 0; cN++; }
+        const med = cN ? s / cN : 0;
+        return med > 0 ? (e.volSum / Math.max(1, e.volN)) / med : 1;
+      });
+      volRatio = ratios.reduce((x, y) => x + y, 0) / ratios.length;
+    }
+    const lastR = reactions.length ? reactions[reactions.length - 1] : null;
+    const barsSince = lastR ? n - 1 - lastR.outIdx : 9999;
+    const rejFrac = reactions.length ? reactions.filter(e => e.rejectedClose).length / reactions.length : 0;
+    let strength = 30 * (1 - Math.exp(-reactions.length / 2));
+    strength += 20 * Math.min(1, avgDisp / 2);
+    strength += 15 * Math.max(0, Math.min(1, (volRatio - 0.7) / 1.3));
+    strength += barsSince <= 24 ? 15 : barsSince <= 72 ? 11 : barsSince <= 168 ? 7 : barsSince <= 336 ? 4 : 2;
+    strength += 10 * Math.min(1, promMax / (3 * atrRef));
+    strength += 10 * rejFrac;
+    if (zone.broken) strength -= 25;
+    if (zone.flipped) strength += 8;
+    // Volume Profile: aceitação (sobrepõe HVN/POC) reforça; travessia rápida (LVN) enfraquece.
+    if (o.profile) {
+      const prof = o.profile;
+      const overlap = x => x.hi >= zone.bottom && x.lo <= zone.top;
+      if (Math.abs(prof.poc - zone.mid) <= zone.width || prof.hvns.some(overlap)) strength += 6;
+      else if (prof.lvns.some(overlap) && !prof.hvns.some(overlap)) strength -= 6;
+    }
+    strength = Math.max(0, Math.min(100, Math.round(strength)));
+    zone.strength = strength;
+    zone.grade = strength >= 68 ? 'PLENA' : strength >= 48 ? 'FORTE' : strength >= 28 ? 'FRACA' : 'NEUTRA';
+    zone.pivots = cl.map(p => ({ idx: p.idx, time: p.time, price: p.price, type: p.type, promAtr: +(p.prom / (p.atr || atrRef)).toFixed(2) }));
+    zone.touches = cl.length;
+    zone.reactions = reactions.length;
+    zone.reactionList = reactions.map(e => ({ idx: e.outIdx, time: candles[e.outIdx].time, dispAtr: +e.dispAtr.toFixed(2), swept: !!e.swept, outDir: e.outDir }));
+    zone.avgDispAtr = +avgDisp.toFixed(2);
+    zone.volRatio = +volRatio.toFixed(2);
+    zone.lastReactionIdx = lastR ? lastR.outIdx : null;
+    zone.lastReactionTime = lastR ? candles[lastR.outIdx].time : null;
+    zone.barsSinceReaction = barsSince >= 9999 ? null : barsSince;
+    zone.promMaxAtr = +(promMax / atrRef).toFixed(2);
+    zone.episodes = eps.length;
+    zone.sweeps = eps.filter(e => e.swept && e.outDir !== 0).map(e => ({
+      idx: e.outIdx, time: candles[e.outIdx].time, side: e.outDir > 0 ? 'SSL' : 'BSL', zoneMid: zone.mid,
+    }));
+    const lastClose = candles[n - 1].close;
+    zone.state = lastClose > zone.top ? 'ACIMA' : lastClose < zone.bottom ? 'ABAIXO' : 'DENTRO';
+    zone.roleNow = zone.state === 'DENTRO' ? 'DENTRO'
+      : (zone.state === 'ACIMA' ? 'Resistência' : 'Suporte');
+    if (zone.flipped) zone.roleNow = zone.state === 'ACIMA' ? 'Suporte' : zone.state === 'ABAIXO' ? 'Resistência' : 'DENTRO';
+    zones.push(zone);
+  }
+  // Refinamento 15m (opcional): estreita a banda onde os pivôs menores concentram.
+  if (o.candles15m && o.candles15m.length >= 100) {
+    const p15 = srPivots(o.candles15m, 3, atrSMA(o.candles15m, 14));
+    zones.forEach(z => {
+      const inside = p15.filter(p => p.price >= z.bottom && p.price <= z.top);
+      if (inside.length >= 3) {
+        const px = inside.map(p => p.price).sort((x, y) => x - y);
+        const lo2 = px[Math.floor(px.length * 0.25)], hi2 = px[Math.floor(px.length * 0.75)];
+        if (hi2 > lo2) { z.bottom = Math.max(z.bottom, lo2); z.top = Math.min(z.top, hi2); z.mid = (z.top + z.bottom) / 2; z.width = z.top - z.bottom; z.refined15m = true; }
+      }
+    });
+  }
+  return zones.filter(z => z.strength >= 20).sort((a, b) => a.mid - b.mid);
+}
+function srMtfZones(candles1h, opts) {
+  const o = opts || {};
+  const profile = o.profile === undefined ? srVolumeProfile(candles1h, { bars: o.profileBars || 300 }) : o.profile;
+  const base = srBuildZones(candles1h, { L: 5, tf: '1h', profile, candles15m: o.candles15m || null });
+  const mergeFrom = (cs, L, tf, bonus) => {
+    if (!cs || cs.length < 40) return;
+    srBuildZones(cs, { L, tf }).forEach(hi => {
+      if (hi.strength < 45) return;
+      const w = Math.max(hi.width, 0.5 * (hi.width || 1));
+      const hit = base.find(z => Math.abs(z.mid - hi.mid) <= Math.max(w, hi.width));
+      if (hit) {
+        if (!hit.tfs.includes(tf)) hit.tfs.push(tf);
+        if (tf === '1d' || hit.originTf === '1h') hit.originTf = tf;
+        hit.strength = Math.min(100, hit.strength + bonus);
+        hit.grade = hit.strength >= 68 ? 'PLENA' : hit.strength >= 48 ? 'FORTE' : hit.strength >= 28 ? 'FRACA' : 'NEUTRA';
+      } else {
+        base.push(hi);
+      }
+    });
+  };
+  mergeFrom(btiAggregateCandles(candles1h, 4 * 3600000), 4, '4h', 5);
+  mergeFrom(btiAggregateCandles(candles1h, 24 * 3600000), 3, '1d', 8);
+  // dedupe final: mids muito próximos -> mantém a mais forte
+  base.sort((a, b) => b.strength - a.strength);
+  const kept = [];
+  base.forEach(z => { if (!kept.some(k => Math.abs(k.mid - z.mid) < Math.max(k.width, z.width) * 0.5)) kept.push(z); });
+  return kept.sort((a, b) => a.mid - b.mid);
+}
+function srConfluence2(zones, rangePx, dir, atr) {
+  const none = { grade: 'NENHUMA', zone: null, distAtr: Infinity, distPct: Infinity, side: null, role: null, strength: 0 };
+  if (!zones || !zones.length) return none;
+  const price = rangePx && typeof rangePx === 'object' ? rangePx.hi : rangePx;
+  const lo = rangePx && typeof rangePx === 'object' ? rangePx.lo : price;
+  const hi = rangePx && typeof rangePx === 'object' ? rangePx.hi : price;
+  const atrSafe = atr > 0 ? atr : price * 0.003;
+  let best = null;
+  zones.forEach(z => {
+    const dist = hi < z.bottom ? z.bottom - hi : lo > z.top ? lo - z.top : 0;
+    const side = dist === 0 ? 'dentro' : (z.bottom > hi ? 'acima' : 'abaixo');
+    const cand = { zone: z, dist, side };
+    if (!best || cand.dist < best.dist - 1e-9 ||
+        (Math.abs(cand.dist - best.dist) <= 1e-9 && z.strength > best.zone.strength)) best = cand;
+  });
+  if (!best) return none;
+  const distAtr = best.dist / atrSafe, st = best.zone.strength;
+  let grade = 'NENHUMA';
+  if (distAtr <= 0.5 && st >= 68) grade = 'PLENA';
+  else if (distAtr <= 1.5 && st >= 48) grade = 'FORTE';
+  else if (distAtr <= 3 && st >= 28 && distAtr > 1.5) grade = 'FRACA';
+  else if (distAtr <= 3 && st >= 28) grade = 'FORTE';
+  const zc = best.zone;
+  let role = dir === 'SHORT' ? 'Resistência' : dir === 'LONG' ? 'Suporte' : (zc.mid >= price ? 'Resistência' : 'Suporte');
+  if (zc.flipped) role = role === 'Resistência' ? 'Suporte' : 'Resistência';
+  return { grade, zone: zc, distAtr, distPct: best.dist / price * 100, side: best.side, role, strength: st };
+}
+function srTargetZone2(zones, price, dir) {
+  if (!zones || !zones.length) return null;
+  const cand = zones.filter(z => dir === 'SHORT' ? z.mid < price : z.mid > price);
+  if (!cand.length) return null;
+  cand.sort((a, b) => Math.abs(a.mid - price) - Math.abs(b.mid - price));
+  const near = cand[0], d0 = Math.abs(near.mid - price);
+  const pool = cand.filter(z => Math.abs(z.mid - price) <= d0 * 1.3);
+  pool.sort((a, b) => b.strength - a.strength);
+  return pool[0];
+}
+function srEqualExtremes(candles, opts) {
+  const o = Object.assign({ L: 5, tolAtr: 0.15 }, opts || {});
+  if (!candles || candles.length < 40) return [];
+  const atrArr = atrSMA(candles, 14);
+  const atrRef = srAtrRef(atrArr) || candles[candles.length - 1].close * 0.003;
+  const piv = srPivots(candles, o.L, atrArr);
+  const tol = o.tolAtr * atrRef, out = [];
+  ['high', 'low'].forEach(type => {
+    const arr = piv.filter(p => p.type === type);
+    for (let i = 0; i < arr.length; i++) {
+      const grp = [arr[i]];
+      for (let j = i + 1; j < arr.length && Math.abs(arr[j].price - arr[i].price) <= tol; j++) grp.push(arr[j]);
+      if (grp.length >= 2 && grp[grp.length - 1].idx - grp[0].idx >= 8) {
+        out.push({ kind: type === 'high' ? 'EQUAL_HIGHS' : 'EQUAL_LOWS', level: grp.reduce((s, p) => s + p.price, 0) / grp.length, idxs: grp.map(p => p.idx), times: grp.map(p => p.time) });
+        i += grp.length - 1;
+      }
+    }
+  });
+  return out;
+}
+// Comparador de sistemas de S/R (Parte 5): A legado · B pivôs+cluster ·
+// C +volume/MTF · D +liquidez. Mesmos candles e mesmo executor BTI (modo D
+// de timing); muda só o motor de zonas. Inclui recorte fora da 1ª metade.
+function srCompareSystems(candles, opts) {
+  const out = {};
+  ['A', 'B', 'C', 'D'].forEach(m => {
+    const bt = btiBacktest(candles, Object.assign({}, opts || {}, { srMode: m, execMode: (opts && opts.execMode) || 'D' }));
+    out[m] = {
+      setups: bt.setups, trades: bt.trades, metrics: bt.metrics,
+      secondHalf: bt.secondHalf, shorts: bt.byDir.SHORT, longs: bt.byDir.LONG,
+    };
+  });
+  return out;
+}
+
 // Exporta para testes em Node (inofensivo no navegador).
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
@@ -1259,5 +1707,6 @@ if (typeof module !== 'undefined' && module.exports) {
     detectSRZones, srConfluence, srTargetZone, topContextAt, confirmTop,
     btiTrendSeries, btiAggregateCandles, btiRegime, btiScoreSetup, btiPlan,
     btiSetupOutcome, btiTradeR, btiFindSetups, btiMetrics, btiBacktest, btiCompareTiming,
+    srPivots, srEpisodes, srBuildZones, srVolumeProfile, srMtfZones, srConfluence2, srTargetZone2, srEqualExtremes, srCompareSystems,
   };
 }
