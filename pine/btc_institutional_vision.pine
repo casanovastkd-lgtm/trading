@@ -64,8 +64,7 @@ grp1 = "01 - Geral"
 showDash = input.bool(true, "Mostrar dashboard", group=grp1)
 dashPos = input.string("Superior direita", "Posicao do dashboard", options=["Superior direita", "Superior esquerda", "Inferior direita", "Inferior esquerda"], group=grp1)
 showOps = input.bool(true, "Plotar operacoes (caixas estilo foto)", group=grp1)
-boxTransp = input.int(20, "Transparencia das caixas (0 = opacas, estilo foto)", minval=0, maxval=90, group=grp1)
-showZones = input.bool(true, "Plotar zonas S/R atuais", group=grp1)
+showZones = input.bool(false, "Plotar zonas S/R atuais", group=grp1)
 showCand = input.bool(true, "Mostrar candidata (linha da extrema)", group=grp1)
 showArmMarks = input.bool(true, "Marcas de candidata TOPO?/FUNDO?", group=grp1)
 showEma20 = input.bool(false, "EMA20 do grafico (so visual)", group=grp1)
@@ -109,6 +108,9 @@ useGuards = input.bool(true, "Ativar guardas (cooldown/diaria/cascata/histerese)
 cooldownBars = input.int(6, "Cooldown pos-disjuntor (barras 1H)", minval=0, group=grp6)
 cascadePct = input.float(12.0, "Cascata 24h bloqueia (abs %)", minval=1, group=grp6)
 dayGuardPct = input.float(-40.0, "Guarda diaria (% sobre a margem do ciclo)", minval=-200, maxval=0, group=grp6)
+// input no fim da lista de proposito: inserir input no meio embaralha os valores
+// salvos de quem atualiza o indicador sem remove-lo do grafico
+boxTransp = input.int(10, "Transparencia das caixas (0 = opacas, estilo foto)", minval=0, maxval=90, group=grp1)
 
 // pesos fixos da escada (iguais ao app): C1 10%, C2 17,5%, C3 27,5%, C4 45%
 wgt1 = 0.10
@@ -806,8 +808,8 @@ if showOps and newArm
     pBot = math.min(core.armEntry, tgtPx)
     rTop = math.max(core.armEntry, core.armStop)
     rBot = math.min(core.armEntry, core.armStop)
-    opProfit := box.new(holdArmIdx, pTop, holdArmIdx + 1, pBot, xloc.bar_index, extend.right, fillGreen, border_color=color.lime, border_width=2)
-    opRisk := box.new(holdArmIdx, rTop, holdArmIdx + 1, rBot, xloc.bar_index, extend.right, fillRed, border_color=color.red, border_width=2)
+    opProfit := box.new(holdArmIdx, pTop, holdArmIdx + 1, pBot, xloc.bar_index, extend.right, fillGreen, border_color=color.lime, border_width=3)
+    opRisk := box.new(holdArmIdx, rTop, holdArmIdx + 1, rBot, xloc.bar_index, extend.right, fillRed, border_color=color.red, border_width=3)
     opActive := true
     if core.armDirS > 0
         label.new(bar_index, core.armEntry, "COMPRA $" + str.tostring(core.armEntry, "###,###"), xloc.bar_index, yloc.price, color.lime, label.style_label_up, color.black, size.normal)
@@ -822,8 +824,8 @@ if showOps and newExit
         pBot2 = math.min(core.armEntry, tgtPx2)
         rTop2 = math.max(core.armEntry, core.armStop)
         rBot2 = math.min(core.armEntry, core.armStop)
-        opProfit := box.new(holdArmIdx, pTop2, bar_index, pBot2, xloc.bar_index, extend.none, fillGreen, border_color=color.lime, border_width=2)
-        opRisk := box.new(holdArmIdx, rTop2, bar_index, rBot2, xloc.bar_index, extend.none, fillRed, border_color=color.red, border_width=2)
+        opProfit := box.new(holdArmIdx, pTop2, bar_index, pBot2, xloc.bar_index, extend.none, fillGreen, border_color=color.lime, border_width=3)
+        opRisk := box.new(holdArmIdx, rTop2, bar_index, rBot2, xloc.bar_index, extend.none, fillRed, border_color=color.red, border_width=3)
     opActive := false
     reachedTp = core.exitOutcome != 3 and (core.exitDirS > 0 ? core.exitPxF >= tgtPx2 : core.exitPxF <= tgtPx2)
     xCol = core.exitPnlF >= 0 ? color.lime : color.red
