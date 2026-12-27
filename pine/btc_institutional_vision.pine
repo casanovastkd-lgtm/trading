@@ -490,6 +490,7 @@ f_core() =>
     var float candSrStop = na
     var float candTgtMid = na
     var float candScore = 0.0
+    var int holdArmTime = na
     var float holdEntry = na
     var float holdStop = na
     var float holdTarget = na
@@ -715,6 +716,7 @@ f_core() =>
                         armTopExt := cycTopExt
                         armTime := time_close
                         armScoreF := candScore
+                        holdArmTime := time_close
                         holdEntry := close
                         holdStop := cycStop
                         holdTarget := cycTarget
@@ -747,7 +749,7 @@ f_core() =>
      gNow, dNow, ret24,
      candOn, candDirS, candCtx, candOn ? (candDirS < 0 ? candH : candL) : na, candC, candTime,
      newStage, stageDirS,
-     armEv, armDirS, holdEntry, holdStop, holdTarget, holdTopExt, armTime, armScoreF, lastConfirm,
+     armEv, armDirS, holdEntry, holdStop, holdTarget, holdTopExt, holdArmTime, armScoreF, lastConfirm,
      exitEv, exitDirS, exitPxF, exitTime, exitOutcome, exitPnlF,
      cycOn, cycDirS, avgNow, filledNow,
      gRearmLong, gRearmShort, math.max(0, coolUntilBar - bar_index), dayPnlPct, lastOutcome, lastExitPnl,
@@ -785,12 +787,17 @@ if showOps and newArm
     opProfit := box.new(core.armTime, pTop, core.armTime + 3600000, pBot, xloc.bar_time, extend.right, color.new(color.lime, 78), border_color=color.new(color.lime, 30), border_width=1, text=lblArm, text_color=color.white, text_size=size.tiny)
     opRisk := box.new(core.armTime, rTop, core.armTime + 3600000, rBot, xloc.bar_time, extend.right, color.new(color.red, 78), border_color=color.new(color.red, 30), border_width=1, text="STOP $" + f_n(core.armStop), text_color=color.white, text_size=size.tiny)
 if showOps and newExit and not na(opProfit)
-    box.set_extend(opProfit, extend.none)
-    box.set_extend(opRisk, extend.none)
-    box.set_right_time(opProfit, core.exitTime)
-    box.set_right_time(opRisk, core.exitTime)
-    box.set_text(opProfit, (core.exitDirS > 0 ? "COMPRA" : "VENDA") + " $" + f_n(core.armEntry) + " -> " + f_outTxt(core.exitOutcome) + " $" + f_n(core.exitPxF) + "\nExtrema $" + f_n(core.armTopExt) + " | PnL " + str.tostring(math.round(core.exitPnlF * 10) / 10) + "% margem")
-    box.set_text_color(opProfit, core.exitOutcome == 3 ? color.red : color.lime)
+    box.delete(opProfit)
+    box.delete(opRisk)
+    tgtPx2 = not na(core.armTarget) ? core.armTarget : core.armEntry + core.exitDirS * (core.armEntry - core.armStop) * 1.5
+    pTop2 = math.max(core.armEntry, tgtPx2)
+    pBot2 = math.min(core.armEntry, tgtPx2)
+    rTop2 = math.max(core.armEntry, core.armStop)
+    rBot2 = math.min(core.armEntry, core.armStop)
+    lblExit = (core.exitDirS > 0 ? "COMPRA" : "VENDA") + " $" + f_n(core.armEntry) + " -> " + f_outTxt(core.exitOutcome) + " $" + f_n(core.exitPxF) + "\nExtrema $" + f_n(core.armTopExt) + " | PnL " + str.tostring(math.round(core.exitPnlF * 10) / 10) + "% margem"
+    exitCol = core.exitOutcome == 3 ? color.red : color.lime
+    opProfit := box.new(core.armTime, pTop2, core.exitTime, pBot2, xloc.bar_time, extend.none, color.new(exitCol, 78), border_color=color.new(exitCol, 30), border_width=1, text=lblExit, text_color=color.white, text_size=size.tiny)
+    opRisk := box.new(core.armTime, rTop2, core.exitTime, rBot2, xloc.bar_time, extend.none, color.new(color.red, 78), border_color=color.new(color.red, 30), border_width=1, text="STOP $" + f_n(core.armStop), text_color=color.white, text_size=size.tiny)
 
 // Alertas (uma vez por barra fechada do grafico)
 if showOps and newArm
