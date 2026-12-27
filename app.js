@@ -27,8 +27,8 @@ const PREF_KEY = 'biv_prefs_v1', JR_KEY = 'biv_journal_v1';
 
 const state = {
   symbol: 'BTCUSDT', tf: COLH_TF, swing: SWING, limit: 300,
-  overlays: { ob: true, fvg: true, liq: true, bos: true, ema: true, vwap: true, bb: true, ema20: true, flush: true, sr: true },
-  srZones: [],
+  overlays: { ob: true, fvg: true, liq: true, bos: true, ema: true, vwap: true, bb: true, ema20: true, flush: true, sr: true, ops: true },
+  srZones: [], chartOps: [], chartOpsKey: 0,
   cycleMargin: 200, colh: null, colhInfo: null,
   alertsOn: false, autoSec: VIGIL_SEC, loading: false,
   candles: [], result: null, results: {}, bySymbol: {}, multi: [], ticker: null,
@@ -338,8 +338,158 @@ function updateChart(res) {
   markers.sort((a, b) => a.time - b.time);
   S.candle.setMarkers(markers);
 
-  if (state.fitNext) { try { state.chart.timeScale().fitContent(); } catch (e) {} state.fitNext = false; }
+  if (state.fitNext) {
+    try {
+      const ts = state.chart.timeScale(), n = c.length;
+      if (typeof ts.setVisibleLogicalRange === 'function') ts.setVisibleLogicalRange({ from: Math.max(0, n - 200), to: n - 1 });
+      else ts.fitContent();
+    } catch (e) { try { state.chart.timeScale().fitContent(); } catch (e2) {} }
+    state.fitNext = false;
+  }
   drawTradeOverlay();
+}
+
+
+/* ---------------- operações indicadas no gráfico (histórico 1h) ---------------- */
+// Espelho do simulate() de backtest.js sobre os candles 1h já carregados:
+// mesmos estágios (Extremômetro -> candidata S/R -> confirmação), escada,
+// guardas e saídas. Devolve os ciclos para plotagem estilo foto no gráfico.
+function simulateChartCycles(candles, opts) {
+  const o = Object.assign({ margin: 200, banca: 1000, feeEntry: 0.02, feeExit: 0.05 }, opts || {});
+  const HH = 3600000;
+  const ind = extremeIndicators(candles);
+  const ema20 = ind.ema20;
+  const guards = { rearmLong: true, rearmShort: true, cooldownUntil: 0 };
+  const dayPnl = new Map();
+  const dayKey = t => new Date(t).toISOString().slice(0, 10);
+  const ret24 = i => (i >= 24 && candles[i - 24].close > 0) ? (candles[i].close / candles[i - 24].close - 1) * 100 : null;
+  const filledOf = cyc => cyc.layers.filter(l => l.filled);
+  const avgOf = cyc => { const f = filledOf(cyc); const q = f.reduce((a, l) => a + l.qty, 0); return q > 0 ? f.reduce((a, l) => a + l.qty * l.price, 0) / q : null; };
+  const pnlOf = (cyc, exitPx) => {
+    const sgn = cyc.dir === 'LONG' ? 1 : -1;
+    let gross = 0, notional = 0, entryFees = 0;
+    filledOf(cyc).forEach(l => { gross += sgn * l.qty * (exitPx - l.price); notional += l.qty * l.price; entryFees += l.qty * l.price * o.feeEntry / 100; });
+    return gross - entryFees - notional * o.feeExit / 100;
+  };
+  const guardBlocked = (dir, idx) => {
+    const cnd = candles[idx];
+    const r24 = ret24(idx);
+    const today = dayPnl.get(dayKey(cnd.time)) || 0;
+    return cnd.time < guards.cooldownUntil ? 'cooldown' :
+      (today / o.banca * 100) <= COLH.DAY_GUARD_PCT ? 'guarda-diaria' :
+      (r24 != null && Math.abs(r24) > COLH.CASCADE_PCT) ? 'cascata' :
+      dir === 'LONG' && !guards.rearmLong ? 'histerese-long' :
+      dir === 'SHORT' && !guards.rearmShort ? 'histerese-short' : null;
+  };
+  const stageAt = (idx, dir, score) => {
+    const cnd = candles[idx];
+    const _win = candles.slice(Math.max(0, idx - 299), idx + 1);
+    const _zones = detectSRZones(_win);
+    const _conf = srConfluence(_zones, cnd.close, dir, ind.atr[idx] || 0, { lo: cnd.low, hi: cnd.high });
+    if (_conf.grade !== 'PLENA' && _conf.grade !== 'FORTE') return null;
+    const ctx = topContextAt(candles, ind, idx, dir, _zones);
+    return { dir, idx, score, contextScore: ctx.score, conf: _conf, tz: srTargetZone(_zones, cnd.close, dir), atr: ind.atr[idx] || 0 };
+  };
+  const out = [];
+  let i = 80, cand = null;
+  while (i < candles.length) {
+    const c = candles[i];
+    const ex = extremeAt(candles, ind, i);
+    const rsi = ind.rsi[i];
+    if (rsi != null) {
+      if (rsi >= COLH.REARM_LONG_RSI) guards.rearmLong = true;
+      if (rsi <= COLH.REARM_SHORT_RSI) guards.rearmShort = true;
+    }
+    let trig = null;
+    if (ex && ex.triggerOB) trig = { dir: 'SHORT', score: ex.scoreOB };
+    else if (ex && ex.triggerOS) trig = { dir: 'LONG', score: ex.scoreOS };
+    if (cand) {
+      const cc0 = candles[cand.idx];
+      const retraced = cand.dir === 'SHORT' ? (cc0.high - c.close) / cc0.high * 100 : (c.close - cc0.low) / cc0.low * 100;
+      if (i - cand.idx > 12 || retraced > 3.5) cand = null;
+    }
+    if (cand && trig && trig.dir === cand.dir) {
+      const cc0 = candles[cand.idx];
+      if (trig.dir === 'SHORT' ? c.high > cc0.high : c.low < cc0.low) {
+        cand = stageAt(i, trig.dir, trig.score) || cand; // esticou: extrema nova, não vende cedo
+        i++; continue;
+      }
+    }
+    if (cand && trig && trig.dir !== cand.dir) cand = null;
+    if (!cand && trig) { cand = stageAt(i, trig.dir, trig.score); i++; continue; }
+    if (!cand) { i++; continue; }
+    const cc = candles[cand.idx];
+    const conf = confirmTop(cc, c, cand.dir);
+    if (!conf.confirmed || (conf.strength !== 'Forte' && cand.contextScore < 50)) { i++; continue; }
+    if (guardBlocked(cand.dir, i)) { i++; continue; } // candidata segue viva p/ o próximo fechamento
+    // alvo recalculado da BASE real (fechamento da confirmação), como no ciclo ao vivo;
+    // zona do lado errado da base vira null (o overlay usa o fallback de 1,5R)
+    const tzArm = srTargetZone(detectSRZones(candles.slice(Math.max(0, i - 299), i + 1)), c.close, cand.dir) || cand.tz;
+    const tgtMid = tzArm && (cand.dir === 'SHORT' ? tzArm.mid < c.close : tzArm.mid > c.close) ? tzArm.mid : null;
+    const lad = buildLadder(c.close, cand.dir, o.margin);
+    const cyc = {
+      dir: cand.dir, score: cand.score, base: c.close, baseTime: c.time, baseIdx: i,
+      layers: lad.layers.map(l => ({ ...l, filled: false })),
+      sl: lad.sl, srTargetMid: tgtMid,
+      trailActive: false, trailExtreme: null, outcome: null, exitPrice: null, exitTime: null,
+    };
+    const sgn = cand.dir === 'LONG' ? 1 : -1;
+    let j = i + 1;
+    for (; j < candles.length; j++) {
+      const k = candles[j];
+      cyc.layers.forEach(l => { if (!l.filled && (cand.dir === 'LONG' ? k.low <= l.price : k.high >= l.price)) l.filled = true; });
+      const avg = avgOf(cyc);
+      const gainPct = avg != null ? sgn * (k.close - avg) / avg * 100 : null;
+      const slHit = cand.dir === 'LONG' ? k.low <= cyc.sl : k.high >= cyc.sl;
+      if (slHit && filledOf(cyc).length) { cyc.outcome = 'DISJUNTOR'; cyc.exitPrice = cyc.sl; break; }
+      if (cyc.trailActive) {
+        cyc.trailExtreme = cand.dir === 'LONG' ? Math.max(cyc.trailExtreme, k.high) : Math.min(cyc.trailExtreme, k.low);
+        const tpx = cand.dir === 'LONG' ? cyc.trailExtreme * (1 - COLH.TRAIL_OFF_PCT / 100) : cyc.trailExtreme * (1 + COLH.TRAIL_OFF_PCT / 100);
+        if ((cand.dir === 'LONG' && k.low <= tpx) || (cand.dir === 'SHORT' && k.high >= tpx)) { cyc.outcome = 'TRAILING'; cyc.exitPrice = tpx; break; }
+      } else if (avg != null && gainPct != null) {
+        const fav = cand.dir === 'LONG' ? k.high : k.low;
+        const favGain = sgn * (fav - avg) / avg * 100;
+        if (favGain >= COLH.TRAIL_ON_PCT) {
+          cyc.trailActive = true; cyc.trailExtreme = fav;
+          cyc.layers.forEach(l => { if (!l.filled) l.cancelled = true; });
+        }
+      }
+      const e20 = ema20[j];
+      if (avg != null && e20 != null && gainPct != null && gainPct >= COLH.MIN_GAIN_PCT &&
+          (cand.dir === 'LONG' ? k.high >= e20 : k.low <= e20)) { cyc.outcome = 'COLHEITA'; cyc.exitPrice = e20; break; }
+      if (j - i > COLH.TIME_STOP_H) { cyc.outcome = 'TEMPO'; cyc.exitPrice = k.close; break; }
+    }
+    if (!cyc.outcome) { cyc.outcome = 'ABERTO'; cyc.exitPrice = candles[candles.length - 1].close; j = candles.length - 1; }
+    cyc.exitTime = candles[j].time;
+    const fills = filledOf(cyc).length;
+    let pnl = 0;
+    if (fills) pnl = +pnlOf(cyc, cyc.exitPrice).toFixed(2);
+    else cyc.outcome = 'SEM-FILL';
+    out.push({
+      dir: cyc.dir, score: cyc.score, base: cyc.base, baseTime: cyc.baseTime, sl: cyc.sl,
+      srTargetMid: cyc.srTargetMid, outcome: cyc.outcome, exitPrice: cyc.exitPrice,
+      exitTime: cyc.exitTime, pnl, margin: o.margin, fills,
+    });
+    if (cyc.dir === 'LONG') guards.rearmLong = false; else guards.rearmShort = false;
+    if (cyc.outcome === 'DISJUNTOR') guards.cooldownUntil = cyc.exitTime + COLH.COOLDOWN_H * HH;
+    if (pnl) dayPnl.set(dayKey(cyc.exitTime), (dayPnl.get(dayKey(cyc.exitTime)) || 0) + pnl);
+    cand = null;
+    i = j + 1; // um ciclo por vez, como no app/backtest
+  }
+  return out;
+}
+function computeChartOps(candles1h) {
+  try {
+    if (!candles1h || candles1h.length < 120) return [];
+    const cs = candles1h.slice(0, -1); // só fechadas: a vela em formação não redesenha o histórico
+    const key = cs.length ? cs[cs.length - 1].time : 0;
+    if (key && key === state.chartOpsKey && Array.isArray(state.chartOps) && state.chartOps.length) return state.chartOps;
+    let banca = 1000;
+    try { banca = bancaUsdt(); } catch (e) {}
+    const ops = simulateChartCycles(cs, { margin: state.cycleMargin || 200, banca });
+    state.chartOpsKey = key;
+    return ops;
+  } catch (e) { return []; }
 }
 
 /* ---------------- overlay: chamada ativa plotada ---------------- */
@@ -351,6 +501,68 @@ function ensureOverlay() {
     overlayCanvas.className = 'chart-overlay';
     wrap.appendChild(overlayCanvas);
     overlayCtx = overlayCanvas.getContext('2d');
+  }
+}
+function drawOpBoxOnChart(ctx, ps, ts, plotW, op) {
+  if (!op || op.outcome === 'SEM-FILL') return;
+  const x0 = ts.timeToCoordinate(Math.round(op.baseTime / 1000));
+  if (x0 == null || isNaN(x0)) return;
+  const active = op.outcome === 'ABERTO' || op.exitTime == null;
+  const x1 = active ? plotW - 6 : ts.timeToCoordinate(Math.round(op.exitTime / 1000));
+  if (x1 == null || isNaN(x1) || x1 <= x0 + 2) return;
+  const long = op.dir === 'LONG';
+  const yEntry = ps.priceToCoordinate(op.base);
+  const ySL = ps.priceToCoordinate(op.sl);
+  const R = Math.abs(op.base - op.sl);
+  const tgt = op.srTargetMid != null ? op.srTargetMid : (long ? op.base + 1.5 * R : op.base - 1.5 * R);
+  const yTgt = ps.priceToCoordinate(tgt);
+  const yExit = !active && op.exitPrice != null ? ps.priceToCoordinate(op.exitPrice) : null;
+  if (yEntry == null || ySL == null || yTgt == null) return;
+  const rect = (yA, yB, fill, border) => {
+    const y1 = Math.min(yA, yB), hh = Math.max(1, Math.abs(yB - yA));
+    ctx.fillStyle = fill; ctx.fillRect(x0, y1, x1 - x0, hh);
+    ctx.strokeStyle = border; ctx.lineWidth = 2;
+    ctx.strokeRect(x0 + 1, y1 + 1, Math.max(1, x1 - x0 - 2), Math.max(1, hh - 2));
+  };
+  rect(yEntry, yTgt, 'rgba(14,203,129,0.42)', '#0ecb81');   // lucro: entrada -> alvo (zona oposta)
+  rect(yEntry, ySL, 'rgba(246,70,93,0.42)', '#f6465d');    // risco: entrada -> disjuntor
+  ctx.strokeStyle = '#e8b64c'; ctx.lineWidth = 2;          // linha da entrada
+  ctx.beginPath(); ctx.moveTo(x0, yEntry); ctx.lineTo(x1, yEntry); ctx.stroke();
+  ctx.font = '700 11px Inter, sans-serif';
+  const tagTxt = `${long ? 'COMPRA' : 'VENDA'} $${fmtP(op.base)}`;
+  const tw = ctx.measureText(tagTxt).width;
+  const tagX = x0 + 6, tagY = long ? yEntry + 6 : yEntry - 22;
+  ctx.fillStyle = long ? '#0ecb81' : '#f6465d';
+  ctx.fillRect(tagX, tagY, tw + 12, 16);
+  ctx.fillStyle = long ? '#04150c' : '#ffffff';
+  ctx.fillText(tagTxt, tagX + 6, tagY + 12);
+  if (active || yExit == null) return;
+  // X grande no preco de saida (como o X da foto)
+  const colX = op.outcome === 'DISJUNTOR' || (op.pnl != null && op.pnl < 0) ? '#f6465d' : '#0ecb81';
+  ctx.strokeStyle = colX; ctx.lineWidth = 3;
+  ctx.beginPath();
+  ctx.moveTo(x1 - 6, yExit - 6); ctx.lineTo(x1 + 6, yExit + 6);
+  ctx.moveTo(x1 - 6, yExit + 6); ctx.lineTo(x1 + 6, yExit - 6);
+  ctx.stroke();
+  // resultado da operacao ao lado da saida
+  if (op.pnl != null && op.margin > 0) {
+    const pct = op.pnl / op.margin * 100;
+    const rTxt = `${op.outcome} ${pct >= 0 ? '+' : ''}${pct.toFixed(1)}%`;
+    const rw = ctx.measureText(rTxt).width;
+    const rx = Math.max(4, x1 - rw - 18), ry = long ? yExit - 12 : yExit + 20;
+    ctx.fillStyle = 'rgba(11,14,17,0.8)';
+    ctx.fillRect(rx - 4, ry - 11, rw + 8, 15);
+    ctx.fillStyle = colX;
+    ctx.fillText(rTxt, rx, ry + 1);
+  }
+  // TP no canto do alvo quando atingido (como o TP2 da foto)
+  const reached = op.outcome !== 'DISJUNTOR' && op.exitPrice != null && (long ? op.exitPrice >= tgt : op.exitPrice <= tgt);
+  if (reached) {
+    ctx.font = '800 13px Inter, sans-serif';
+    ctx.fillStyle = '#0ecb81';
+    ctx.textAlign = 'right';
+    ctx.fillText('TP', x1 + 4, long ? yTgt - 8 : yTgt + 18);
+    ctx.textAlign = 'left';
   }
 }
 function drawTradeOverlay() {
@@ -370,6 +582,7 @@ function drawTradeOverlay() {
     const ctx = overlayCtx;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, w, h);
+    ctx.textAlign = 'left';
     // Bandas S/R do 1h (níveis de preço: valem em qualquer TF em tela)
     if (state.overlays.sr && state.srZones && state.srZones.length && state.candles.length) {
       const pxNow0 = state.candles[state.candles.length - 1].close;
@@ -385,54 +598,24 @@ function drawTradeOverlay() {
         ctx.fillText(`${isRes ? 'RESISTÊNCIA' : 'SUPORTE'} $${fmtP(z.mid)}`, 8, Math.max(12, yT - 4));
       });
     }
-    const cyc = activeColheitaCycle();
-    if (!cyc || state.tf !== COLH_TF) return;
-    const avg = cycleAvg(cyc);
-    if (avg == null) return;
-    const ema20Now = state.result && state.result.meta ? state.result.meta.ema20 : null;
+    // Operações indicadas (histórico 1h) em caixas estilo foto — só no TF de decisão
+    if (state.tf !== COLH_TF || !state.overlays.ops) return;
     const ps = state.series.candle.priceScale();
-    const yEntry = ps.priceToCoordinate(avg);
-    const ySL = ps.priceToCoordinate(cyc.sl);
-    const yTP2 = ema20Now != null ? ps.priceToCoordinate(ema20Now) : null;
-    const yTP1 = null;
-    if (yEntry == null || ySL == null || yTP2 == null) return;
+    const ts = state.chart.timeScale();
     let plotW = w - 70;
     try { if (typeof ps.width === 'function' && ps.width() > 0) plotW = w - ps.width(); } catch (e) {}
-    const lastC = state.candles[state.candles.length - 1];
-    let x0 = lastC ? state.chart.timeScale().timeToCoordinate(Math.round(lastC.time / 1000)) : null;
-    if (x0 == null || isNaN(x0)) x0 = plotW - 300;
-    x0 = Math.max(8, Math.min(x0, Math.max(8, plotW - 220)));
-    const x1 = Math.max(x0 + 60, plotW - 8);
-    const yTopP = Math.min(yEntry, yTP2), yBotP = Math.max(yEntry, yTP2);
-    const yTopR = Math.min(yEntry, ySL), yBotR = Math.max(yEntry, ySL);
-    ctx.fillStyle = 'rgba(14,203,129,0.13)';
-    ctx.fillRect(x0, yTopP, x1 - x0, Math.max(1, yBotP - yTopP));
-    ctx.fillStyle = 'rgba(246,70,93,0.13)';
-    ctx.fillRect(x0, yTopR, x1 - x0, Math.max(1, yBotR - yTopR));
-    ctx.setLineDash([5, 4]); ctx.lineWidth = 1;
-    ctx.strokeStyle = 'rgba(14,203,129,0.8)';
-    ctx.strokeRect(x0 + 0.5, yTopP + 0.5, Math.max(1, x1 - x0 - 1), Math.max(1, yBotP - yTopP - 1));
-    ctx.strokeStyle = 'rgba(246,70,93,0.8)';
-    ctx.strokeRect(x0 + 0.5, yTopR + 0.5, Math.max(1, x1 - x0 - 1), Math.max(1, yBotR - yTopR - 1));
-    if (yTP1 != null) {
-      ctx.strokeStyle = 'rgba(177,140,255,0.9)';
-      ctx.beginPath(); ctx.moveTo(x0, yTP1); ctx.lineTo(x1, yTP1); ctx.stroke();
+    (state.chartOps || []).forEach(op => { if (op.outcome !== 'ABERTO') drawOpBoxOnChart(ctx, ps, ts, plotW, op); });
+    const live = activeColheitaCycle();
+    if (live && live.baseTime != null) {
+      drawOpBoxOnChart(ctx, ps, ts, plotW, {
+        dir: live.dir, base: live.base, baseTime: live.baseTime, sl: live.sl,
+        srTargetMid: live.srTarget ? live.srTarget.mid : null,
+        outcome: 'ABERTO', exitPrice: null, exitTime: null, pnl: null,
+        margin: live.marginTotal || state.cycleMargin || 200,
+      });
     }
-    ctx.setLineDash([]);
-    ctx.font = '700 11px Inter, sans-serif';
-    const lab = (txt, x, y, color) => {
-      const tw = ctx.measureText(txt).width;
-      ctx.fillStyle = 'rgba(11,14,17,0.75)';
-      ctx.fillRect(x - 4, y - 11, tw + 8, 15);
-      ctx.fillStyle = color;
-      ctx.fillText(txt, x, y + 1);
-    };
-    lab('ALVO · toque EMA20', x0 + 10, (yTopP + yBotP) / 2, '#0ecb81');
-    lab('DISJUNTOR', x0 + 10, (yTopR + yBotR) / 2, '#f6465d');
-    lab('MÉDIO $' + fmtP(avg), x0 + 10, yEntry - 8, '#4db3ff');
   } catch (e) { /* o overlay nunca pode quebrar o terminal */ }
 }
-
 /* ---------------- COLHEITADEIRA: estado, guardas, auditoria e diretivas ---------------- */
 function freshColhGuards() { return { rearmLong: true, rearmShort: true, cooldownUntil: 0, lastHandledEpoch: 0, topCand: null }; }
 function loadColheita() {
@@ -1219,7 +1402,8 @@ async function load() {
 
     const fetchOne = async ([sym, tf]) => {
       try {
-        const c = await fetchKlines(sym, tf, state.limit);
+        const lim = (sym === 'BTCUSDT' && tf === COLH_TF) ? 1000 : state.limit;
+        const c = await fetchKlines(sym, tf, lim);
         return [sym, tf, c];
       } catch (e) { return [sym, tf, null]; }
     };
@@ -1244,6 +1428,7 @@ async function load() {
     state._lastEpoch1h = epochs['BTCUSDT|1h'] || 0;
     const ref1hNow = bySymbol.BTCUSDT && bySymbol.BTCUSDT[COLH_TF];
     state.srZones = ref1hNow ? detectSRZones(ref1hNow.candles) : [];
+    state.chartOps = computeChartOps(ref1hNow && ref1hNow.candles);
     const byTf = bySymbol[state.symbol] || {};
     state.bySymbol = bySymbol;
     colheitaCycle(bySymbol, closedBySymbol, epochs, ticker ? ticker.lastPrice : null); // núcleo 1h ANTES de cobrar o TF em tela
@@ -1404,7 +1589,7 @@ if (typeof window !== 'undefined') window.addEventListener('DOMContentLoaded', (
 
   if (prefs.balance != null) $('balance').value = prefs.balance;
   if (prefs.riskPct != null) $('riskPct').value = prefs.riskPct;
-  const ovMap = { ovOB: 'ob', ovFVG: 'fvg', ovLiq: 'liq', ovBOS: 'bos', ovEMA: 'ema', ovVWAP: 'vwap', ovBB: 'bb', ovEMA20: 'ema20', ovFlush: 'flush', ovSR: 'sr' };
+  const ovMap = { ovOB: 'ob', ovFVG: 'fvg', ovLiq: 'liq', ovBOS: 'bos', ovEMA: 'ema', ovVWAP: 'vwap', ovBB: 'bb', ovEMA20: 'ema20', ovFlush: 'flush', ovSR: 'sr', ovOps: 'ops' };
   Object.entries(ovMap).forEach(([id, key]) => { $(id).checked = !!state.overlays[key]; });
   syncTfButtons();
 
@@ -1500,6 +1685,6 @@ if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
     loadColheita, saveColheita, activeColheitaCycle, colheitaCycle, confirmColheita, discardColheita,
     cycleAvg, cyclePnl, cycleFilledCount, nextDirective, ordersText, guardStatus, colheitaRatio, freshColhGuards,
-    renderVerdict, renderRisk, exportJournalCsv, state,
+    renderVerdict, renderRisk, exportJournalCsv, simulateChartCycles, computeChartOps, state,
   };
 }

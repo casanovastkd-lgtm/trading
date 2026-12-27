@@ -65,7 +65,7 @@ mostra dados reais assim que você o abre, em qualquer dispositivo.
   swing tocados ≥2×) são plotadas no gráfico e o extremo precisa tocar uma
   delas (PLENA/FORTE ≤1,5×ATR) — o ciclo nasce com stop estrutural da zona e
   alvo na zona oposta, e o histórico marca só as entradas confluentes
-  (VENDA/COMPRA); o card “Extremômetro” mostra os dois scores e os
+  (VENDA/COMPRA). Além disso, o gráfico 1h plota o **histórico completo das operações indicadas em caixas estilo foto** (verde entrada→alvo na zona oposta, vermelha entrada→disjuntor, tag COMPRA/VENDA na entrada, X e resultado na saída; toggle "Operações (caixas)", com o ciclo ativo ao vivo ancorado na entrada real); o card “Extremômetro” mostra os dois scores e os
   componentes ao vivo. **Em dois estágios** (nada de vender/comprar no
   primeiro extremo): o disparo vira **candidata a topo/fundo**, com o
   contexto da pernada calculado na hora (divergências de RSI/MACD,
@@ -165,9 +165,10 @@ gráfico da TradingView: **decisão sempre no candle fechado de 1H** (o
 timeframe do gráfico é só visual — sem repaint), Extremômetro → candidata a
 topo/fundo (contexto + confluência S/R) → confirmação no ponto exato →
 escada Colheitadeira com guardas. Plota as operações em **caixas estilo
-foto** (verde = entrada→alvo na zona oposta, vermelho = entrada→disjuntor),
-as zonas S/R atuais, a linha da extrema da candidata, setas
-VENDA/COMPRA, dashboard e alertas.
+foto** (verde = entrada→alvo na zona oposta, vermelho = entrada→disjuntor,
+com histórico completo, tag de entrada, X de saída e tag TP no alvo
+atingido), as zonas S/R atuais, a linha da extrema da candidata,
+dashboard e alertas.
 
 Para usar: TradingView → gráfico do BTCUSDT → **Pine Editor** → novo
 indicador em branco → colar o código → **Adicionar ao gráfico**. As
