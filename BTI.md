@@ -276,3 +276,100 @@ sinais de exaustão — por design: ela só vira operação após confirmação 
 
 **Garantias mantidas:** score = contexto (não probabilidade); sem execução automática; sem
 chaves; candle em formação nunca é gatilho; nada é operado sem entrada validada.
+
+## 11. Auditoria S/R e anti-repetição (v24) — relatório final
+
+### 11.1 Por que as vendas SHORT se repetiam nos mesmos pontos (causas reais, no código)
+
+Auditado o caminho completo INDICADORES → SETUP → CONFIRMAÇÃO → ENTRADA → DESENHO. Causas:
+
+1. **Sem memória de zona no scan (`btiFindSetups`) — causa principal.** Após um setup encerrar
+   (lucro, prejuízo ou cancelamento pré-gatilho), o scan retomava em `exitIdx+1` sem registrar
+   que aquela região já fora operada. Como o gatilho do Extremômetro é **condição de nível**
+   (RSI ≥75 + score ≥70 + proximidade da Bollinger), enquanto o preço orbita a mesma resistência
+   ele dispara candle após candle.
+2. **Rearme infinito do candidato.** Novo extremo na mesma direção **substituía** o candidato
+   sem limite — preço "moendo" a resistência gerava candidato novo indefinidamente.
+3. **Motor antigo premiava repetição.** `detectSRZones` graduava força por `toques×10`: a zona
+   mais orbitada vencia sempre a confluência, e a janela deslizante de 300 barras reproduzia
+   o mesmo cluster (mid praticamente idêntico) a cada candidato — entradas no mesmo ponto.
+4. **Duas fontes de zona divergentes (o desenho ≠ decisão).** O gráfico desenhava
+   `detectSRZones(ref1hNow.candles)` — série `analyze()` do TF em tela **incluindo o candle em
+   formação** (podia repintar intrabar) — enquanto o BTI decidia sobre `btiClean` (1000 velas,
+   só fechadas) com zonas recalculadas no instante de cada candidato. Zonas vistas ≠ zonas usadas.
+5. **Journal incompleto.** Só o **último** setup era registrado a cada refresh; setups repetidos
+   na mesma zona entravam como registros distintos (dedupe só por tempo+direção).
+6. Linhas do gráfico eram removidas/recriadas a cada render (sem acúmulo) — mas redesenhadas a
+   partir das zonas divergentes do item 4, até 18 linhas (6 zonas × top/bottom/mid).
+
+### 11.2 Correções aplicadas
+
+- **Anti-repetição estrutural no scan:** zona operada (mesma direção, banda sobreposta **ou**
+  mids a ≤2,5×ATR **ou** entrada a <1,25×ATR) fica bloqueada; libera só após cooldown
+  (48 barras pós-saída) **e** deslocamento de fechamento para fora da banda ≥1,5×ATR
+  (nova disputa real) — lucro rumo ao alvo **não** libera. Tentativa bloqueada vira rejeição
+  registrada com o motivo, não sinal. **Prova causal em teste:** mesma série, dois ataques à
+  mesma resistência → cooldown ligado: 1 SHORT (63797) + rejeição "anti-repetição:";
+  cooldown desligado: 2 SHORTs (63797 e 64034) — reprodução exata do defeito.
+- **Rearmes limitados** (máx. 2 substituições do candidato).
+- **Fonte única de zonas:** gráfico e decisão usam o mesmo motor v2 sobre candles **fechados**
+  (`btiClean`), calculado 1× por candle fechado e cacheado. Refinamento 15m opcional sobre
+  candles 15m fechados buscados periodicamente.
+- **Journal registra todos os setups novos**, com zona/força/origem/sweep de cada um.
+
+### 11.3 Novo motor de S/R (`sr*` no engine.js)
+
+- **Pivôs confirmados:** fractal L=5 (1h) / 4 (4h) / 3 (1d); só existe em `idx+L` (sem repaint —
+  teste de prefixo prova estabilidade). Relevância: proeminência ≥0,8×ATR **e** deslocamento
+  pós-pivô ≥1×ATR — oscilação miúda nunca vira zona.
+- **Clustering:** pivôs agrupados com tolerância 0,4×ATRmed; banda = [mín−0,18×ATR, máx+0,18×ATR],
+  largura mínima 0,3×ATR — largura segue a volatilidade, sem % fixo.
+- **Força (0–100) por comportamento, não por toques:** episódios de disputa (reações distintas
+  separadas por fechamento fora da banda; toques agrupados no mesmo episódio contam 1) +
+  deslocamento médio pós-reação + volume das reações vs. mediana + recência + proeminência +
+  rejeições com close de volta; rompimento sem reação pune (−25), inversão confirmada premia.
+- **Volume Profile real** (volume por candle da Binance): POC/VAH/VAL (área 70%) e HVN/LVN —
+  zona sobre POC/HVN ganha força; zona em LVN (travessia rápida) perde.
+- **MTF:** zonas 4h/1d agregadas das 1h fundem com as de 1h (bônus +5/+8 e `originTf`
+  prioritário) ou entram como macro autônomas; dedupe final por proximidade.
+- **Polaridade:** rompimento (close além da banda com deslocamento ≥1×ATR) + reação posterior
+  segurando do outro lado = `flipped` (resistência→suporte), nunca por um toque momentâneo.
+- **Liquidez:** equal highs/lows (`srEqualExtremes`), sweeps por zona (episódios que varrem
+  além da banda e fecham de volta = captura BSL/SSL), falsos rompimentos distinguidos de
+  rompimento legítimo pela classe do episódio (REACTION × BREAK × WEAK).
+
+### 11.4 Integração com as operações (Parte 6)
+
+Estados que o app agora distingue: **zona identificada** (preço dentro de zona FORTE/PLENA →
+painel diz "região de interesse, NÃO é sinal") → **oportunidade em formação** (Extremômetro em
+zona) → **captura de liquidez** (etapa LIQUIDEZ no pipeline; modo D exige sweep, rejeição de
+contexto ou zona ≥65) → **rejeição confirmada** (candle de rejeição) → **estrutura** (gatilho
+B/Bm/C da v23) → **entrada validada** (linha amarela só aqui). Força e origem (TF) da zona
+entram no score; alvo usa a zona oposta mais forte (`srTargetZone2`); stop continua estrutural
+(além da banda + margem de ATR).
+
+### 11.5 Visual (Parte 4)
+
+No máximo ~5 zonas (2 acima + 2 abaixo + a que contém o preço), só FORTE/PLENA: bandas finas
+pontilhadas verde/vermelho discretos, rótulo no meio com papel·TF·força (`RESIST·4H·72`),
+rompida em cinza (`ROMPIDA`), invertida sinalizada (`INVERSÃO`). Sem dezenas de retângulos.
+
+### 11.6 Comparação A/B/C/D e evidências
+
+Painel de resultados: `S/R A→D` (legado → pivôs+cluster → +volume/MTF → +liquidez) com ops,
+PF, expectancy e MAE de cada sistema, armados sobre os mesmos candles no navegador do usuário.
+Honestidade de dados (inalterada desde a v21): **este ambiente não alcança a Binance**; nenhum
+número histórico real é afirmado aqui. O que está provado por testes executados (13 suítes):
+causalidade dos pivôs, clustering, força por reação > força por toque sem deslocamento,
+POC/VAH/VAL, polaridade por rompimento+reteste, equal highs, sweep como reação, e a prova
+causal da anti-repetição (toggle do cooldown liga/desliga a repetição 63797→64034).
+
+### 11.7 Limitações restantes
+
+- 15m é refinamento opcional (banda) — a decisão continua ancorada no 1h; 4h/1d são agregados
+  das 1h carregadas (1000 velas ≈ 41 dias de 1d): zonas macro de longo prazo precisam de mais
+  histórico carregado no navegador.
+- Critérios de relevância (0,8×ATR etc.) e o raio de anti-repetição (2,5×ATR / cooldown 48) são
+  parâmetros iniciais calibráveis pelo comparador A→D ao vivo.
+- O ciclo legado "Colheitadeira" (UI oculta) mantém o motor antigo internamente; tudo que o
+  usuário vê e opera usa o motor v2.
