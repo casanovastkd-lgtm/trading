@@ -64,7 +64,7 @@ grp1 = "01 - Geral"
 showDash = input.bool(true, "Mostrar dashboard", group=grp1)
 dashPos = input.string("Superior direita", "Posicao do dashboard", options=["Superior direita", "Superior esquerda", "Inferior direita", "Inferior esquerda"], group=grp1)
 showOps = input.bool(true, "Plotar operacoes (caixas estilo foto)", group=grp1)
-boxTransp = input.int(35, "Transparencia das caixas (0 = opacas, estilo foto)", minval=0, maxval=90, group=grp1)
+boxTransp = input.int(20, "Transparencia das caixas (0 = opacas, estilo foto)", minval=0, maxval=90, group=grp1)
 showZones = input.bool(true, "Plotar zonas S/R atuais", group=grp1)
 showCand = input.bool(true, "Mostrar candidata (linha da extrema)", group=grp1)
 showArmMarks = input.bool(true, "Marcas de candidata TOPO?/FUNDO?", group=grp1)
@@ -410,6 +410,8 @@ type CoreOut
     float zb7
     float zt8
     float zb8
+    int totArms
+    int totExits
 
 f_core() =>
     // ----- series base 1H (iguais ao engine.js) -----
@@ -522,6 +524,8 @@ f_core() =>
     var int lastOutcome = 0
     var float lastExitPnl = 0.0
     var int lastConfirm = 0
+    var int totArms = 0
+    var int totExits = 0
     // eventos desta barra (locais, resetam a cada chamada)
     armEv = false
     armDirS = 0
@@ -621,6 +625,7 @@ f_core() =>
                     gRearmShort := false
                 if closeCode == 3
                     coolUntilBar := bar_index + cooldownBars
+                totExits += 1
                 lastOutcome := closeCode
                 lastExitPnl := exitPnlF
                 exitEv := true
@@ -713,6 +718,7 @@ f_core() =>
                         cycTopExt := candDirS < 0 ? math.max(candH, high) : math.min(candL, low)
                         tgtArm = f_targetMid(zMidF, close, candDirS)
                         cycTarget := na(tgtArm) ? candTgtMid : tgtArm
+                        totArms += 1
                         lastConfirm := confRes
                         armEv := true
                         armDirS := candDirS
@@ -759,7 +765,7 @@ f_core() =>
      exitEv, exitDirS, exitPxF, exitTime, exitOutcome, exitPnlF,
      cycOn, cycDirS, avgNow, filledNow,
      gRearmLong, gRearmShort, math.max(0, coolUntilBar - bar_index), dayPnlPct, lastOutcome, lastExitPnl,
-     zt1, zb1, zt2, zb2, zt3, zb3, zt4, zb4, zt5, zb5, zt6, zb6, zt7, zb7, zt8, zb8)
+     zt1, zb1, zt2, zb2, zt3, zb3, zt4, zb4, zt5, zb5, zt6, zb6, zt7, zb7, zt8, zb8, totArms, totExits)
 
 // ==========================================
 // 4. LEITURA DO NUCLEO 1H (barras fechadas)
@@ -780,6 +786,7 @@ core = request.security(syminfo.tickerid, "60", f_core(), lookahead=barmerge.loo
 var box opProfit = na
 var box opRisk = na
 var bool opActive = false
+var int holdArmIdx = na
 var int lastArmT = na
 var int lastExitT = na
 newArm = core.armEv and (na(lastArmT) or core.armTime != lastArmT)
@@ -793,48 +800,49 @@ if showOps and newArm
         box.delete(opProfit)
     if opActive and not na(opRisk)
         box.delete(opRisk)
+    holdArmIdx := bar_index
     tgtPx = not na(core.armTarget) ? core.armTarget : core.armEntry + core.armDirS * (core.armEntry - core.armStop) * 1.5
     pTop = math.max(core.armEntry, tgtPx)
     pBot = math.min(core.armEntry, tgtPx)
     rTop = math.max(core.armEntry, core.armStop)
     rBot = math.min(core.armEntry, core.armStop)
-    opProfit := box.new(core.armTime, pTop, core.armTime + 3600000, pBot, xloc.bar_time, extend.right, fillGreen, border_color=color.lime, border_width=2)
-    opRisk := box.new(core.armTime, rTop, core.armTime + 3600000, rBot, xloc.bar_time, extend.right, fillRed, border_color=color.red, border_width=2)
+    opProfit := box.new(holdArmIdx, pTop, holdArmIdx + 1, pBot, xloc.bar_index, extend.right, fillGreen, border_color=color.lime, border_width=2)
+    opRisk := box.new(holdArmIdx, rTop, holdArmIdx + 1, rBot, xloc.bar_index, extend.right, fillRed, border_color=color.red, border_width=2)
     opActive := true
     if core.armDirS > 0
-        label.new(core.armTime, core.armEntry, "COMPRA $" + str.tostring(core.armEntry, "###,###"), xloc.bar_time, yloc.price, color.lime, label.style_label_up, color.black, size.small)
+        label.new(bar_index, core.armEntry, "COMPRA $" + str.tostring(core.armEntry, "###,###"), xloc.bar_index, yloc.price, color.lime, label.style_label_up, color.black, size.normal)
     else
-        label.new(core.armTime, core.armEntry, "VENDA $" + str.tostring(core.armEntry, "###,###"), xloc.bar_time, yloc.price, color.red, label.style_label_down, color.white, size.small)
+        label.new(bar_index, core.armEntry, "VENDA $" + str.tostring(core.armEntry, "###,###"), xloc.bar_index, yloc.price, color.red, label.style_label_down, color.white, size.normal)
 if showOps and newExit
     tgtPx2 = not na(core.armTarget) ? core.armTarget : core.armEntry + core.exitDirS * (core.armEntry - core.armStop) * 1.5
-    if opActive and not na(opProfit)
+    if opActive and not na(opProfit) and not na(holdArmIdx)
         box.delete(opProfit)
         box.delete(opRisk)
         pTop2 = math.max(core.armEntry, tgtPx2)
         pBot2 = math.min(core.armEntry, tgtPx2)
         rTop2 = math.max(core.armEntry, core.armStop)
         rBot2 = math.min(core.armEntry, core.armStop)
-        opProfit := box.new(core.armTime, pTop2, core.exitTime, pBot2, xloc.bar_time, extend.none, fillGreen, border_color=color.lime, border_width=2)
-        opRisk := box.new(core.armTime, rTop2, core.exitTime, rBot2, xloc.bar_time, extend.none, fillRed, border_color=color.red, border_width=2)
+        opProfit := box.new(holdArmIdx, pTop2, bar_index, pBot2, xloc.bar_index, extend.none, fillGreen, border_color=color.lime, border_width=2)
+        opRisk := box.new(holdArmIdx, rTop2, bar_index, rBot2, xloc.bar_index, extend.none, fillRed, border_color=color.red, border_width=2)
     opActive := false
     reachedTp = core.exitOutcome != 3 and (core.exitDirS > 0 ? core.exitPxF >= tgtPx2 : core.exitPxF <= tgtPx2)
     xCol = core.exitPnlF >= 0 ? color.lime : color.red
     if core.exitOutcome == 3
         if core.exitDirS > 0
-            label.new(core.exitTime, core.exitPxF, "X", xloc.bar_time, yloc.price, color.new(color.red, 100), label.style_label_up, color.red, size.large)
+            label.new(bar_index, core.exitPxF, "X", xloc.bar_index, yloc.price, color.new(color.red, 100), label.style_label_up, color.red, size.large)
         else
-            label.new(core.exitTime, core.exitPxF, "X", xloc.bar_time, yloc.price, color.new(color.red, 100), label.style_label_down, color.red, size.large)
+            label.new(bar_index, core.exitPxF, "X", xloc.bar_index, yloc.price, color.new(color.red, 100), label.style_label_down, color.red, size.large)
     else if core.exitDirS > 0
-        label.new(core.exitTime, core.exitPxF, "X", xloc.bar_time, yloc.price, color.new(xCol, 100), label.style_label_down, xCol, size.large)
+        label.new(bar_index, core.exitPxF, "X", xloc.bar_index, yloc.price, color.new(xCol, 100), label.style_label_down, xCol, size.large)
     else
-        label.new(core.exitTime, core.exitPxF, "X", xloc.bar_time, yloc.price, color.new(xCol, 100), label.style_label_up, xCol, size.large)
+        label.new(bar_index, core.exitPxF, "X", xloc.bar_index, yloc.price, color.new(xCol, 100), label.style_label_up, xCol, size.large)
     if reachedTp
         if core.exitDirS > 0
-            label.new(core.exitTime, tgtPx2, "TP", xloc.bar_time, yloc.price, color.lime, label.style_label_down, color.black, size.small)
+            label.new(bar_index, tgtPx2, "TP", xloc.bar_index, yloc.price, color.lime, label.style_label_down, color.black, size.small)
         else
-            label.new(core.exitTime, tgtPx2, "TP", xloc.bar_time, yloc.price, color.lime, label.style_label_up, color.black, size.small)
+            label.new(bar_index, tgtPx2, "TP", xloc.bar_index, yloc.price, color.lime, label.style_label_up, color.black, size.small)
     resCol = core.exitPnlF >= 0 ? color.lime : color.red
-    label.new(core.exitTime, core.exitPxF, f_outTxt(core.exitOutcome) + " " + str.tostring(math.round(core.exitPnlF * 10) / 10) + "%", xloc.bar_time, yloc.price, color.new(color.black, 25), label.style_label_left, resCol, size.tiny)
+    label.new(bar_index, core.exitPxF, f_outTxt(core.exitOutcome) + " " + str.tostring(math.round(core.exitPnlF * 10) / 10) + "%", xloc.bar_index, yloc.price, color.new(color.black, 25), label.style_label_left, resCol, size.tiny)
 
 // Alertas (uma vez por barra fechada do grafico)
 if showOps and newArm
@@ -850,7 +858,7 @@ var int candLnT = na
 if showCand and core.candOn and not na(core.candTime) and core.candTime != candLnT
     if not na(candLn)
         line.delete(candLn)
-    candLn := line.new(core.candTime, core.candExtreme, core.candTime + 3600000, core.candExtreme, xloc.bar_time, extend.right, color.new(color.yellow, 10), line.style_dashed, 1)
+    candLn := line.new(bar_index, core.candExtreme, bar_index + 1, core.candExtreme, xloc.bar_index, extend.right, color.new(color.yellow, 10), line.style_dashed, 2)
     candLnT := core.candTime
 if showCand and not core.candOn and not na(candLn)
     line.delete(candLn)
@@ -929,4 +937,4 @@ d91 = drawDash ? table.cell(dash, 1, 9, core.lastOutcome > 0 ? f_outTxt(core.las
 d92 = drawDash ? table.cell(dash, 2, 9, "decisao: 1H fechado", text_color=color.gray, text_size=size.small) : na
 d100 = drawDash ? table.cell(dash, 0, 10, "GRAFICO: " + timeframe.period, text_color=color.silver, text_size=size.small) : na
 d101 = drawDash ? table.cell(dash, 1, 10, "nucleo 60 (fech.)", text_color=color.orange, text_size=size.small) : na
-d102 = drawDash ? table.cell(dash, 2, 10, "estilo: VI + Colheitadeira", text_color=color.gray, text_size=size.small) : na
+d102 = drawDash ? table.cell(dash, 2, 10, "ciclos: " + str.tostring(core.totExits) + " fech. / " + str.tostring(core.totArms) + " armados", text_color=color.gray, text_size=size.small) : na
