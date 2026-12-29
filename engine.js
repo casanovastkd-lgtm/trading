@@ -36,7 +36,7 @@ async function fetchKlines(symbol, tf, limit) {
       const raw = await fetchJsonTimeout(url);
       return raw.map(k => ({
         time: k[0],
-        open: +k[1], high: +k[2], low: +k[3], close: +k[4], volume: +k[5],
+        open: +k[1], high: +k[2], low: +k[3], close: +k[4], volume: +k[5], takerBuy: +k[9] || 0,
       }));
     } catch (e) { lastErr = e; }
   }
@@ -1759,7 +1759,8 @@ function wyckMachine(candles, opts) {
   const o = Object.assign({ entryMode: 'D', withOutcome: true, feePct: 0.14, rr: 2 }, opts || {});
   const n = candles.length;
   const setups = [];
-  if (!candles || n < 120) return { setups, state: null };
+  const springs = []; // ciclo de vida de TODOS os Springs/UTADs (Hunter + calibração)
+  if (!candles || n < 90) return { setups, state: null, springs };
   const ind = extremeIndicators(candles);
   const volRelAt = i => { const va = wyckVolAvg(candles, i, 20); return va > 0 ? (candles[i].volume || 0) / va : 0; };
   let st = null; // estado do range ativo
@@ -1771,6 +1772,13 @@ function wyckMachine(candles, opts) {
     volDry: 0,
   });
   const ev = (type, i, price) => st.events.push({ type, idx: i, time: candles[i].time, price: +price.toFixed(2), volRel: +volRelAt(i).toFixed(2) });
+  // Encerra o range: spring ainda não testado vira registro INVALIDADO (ciclo completo)
+  const killRange = i => {
+    if (st && st.spring && !st.spring.tested && !st.spring.failed && st.spring.rec) {
+      st.spring.rec.failedIdx = i; st.spring.rec.failReason = 'range encerrado sem teste';
+    }
+    st = null;
+  };
   const emitSetup = (kind, i, entry, stopRaw, targetRaw) => {
     const dir = st.side === 'ACC' ? 'LONG' : 'SHORT';
     const sign = dir === 'LONG' ? 1 : -1;
@@ -1814,10 +1822,10 @@ function wyckMachine(candles, opts) {
     const acc = st.side === 'ACC';
     const heightNow = st.top != null && st.bot != null ? st.top - st.bot : null;
     // timeouts de fase
-    if (st.phase === 'A' && st.arIdx != null && st.stIdx == null && i - st.arIdx > WYCK_CFG.phaseAMaxBars + WYCK_CFG.arWindow) { st = null; continue; }
-    if (st.phase === 'B' && st.barsInPhase > WYCK_CFG.phaseBMaxBars) { st = null; continue; }
-    if (st.phase === 'C' && !st.spring && st.barsInPhase > WYCK_CFG.phaseBMaxBars + WYCK_CFG.phaseCIdleBars) { st = null; continue; }
-    if (i - st.climaxIdx > WYCK_CFG.rangeMaxBars + 60) { st = null; continue; }
+    if (st.phase === 'A' && st.arIdx != null && st.stIdx == null && i - st.arIdx > WYCK_CFG.phaseAMaxBars + WYCK_CFG.arWindow) { killRange(i); continue; }
+    if (st.phase === 'B' && st.barsInPhase > WYCK_CFG.phaseBMaxBars) { killRange(i); continue; }
+    if (st.phase === 'C' && !st.spring && st.barsInPhase > WYCK_CFG.phaseBMaxBars + WYCK_CFG.phaseCIdleBars) { killRange(i); continue; }
+    if (i - st.climaxIdx > WYCK_CFG.rangeMaxBars + 60) { killRange(i); continue; }
     // AR: janela de 15 barras após o clímax define a borda oposta
     if (st.arIdx == null) {
       if (i - st.climaxIdx <= WYCK_CFG.arWindow) {
@@ -1830,15 +1838,15 @@ function wyckMachine(candles, opts) {
           if (leg > 0 && retraced >= WYCK_CFG.arRetrace * leg) {
             st.arIdx = i;
             ev('AR', i, acc ? st.top : st.bot);
-          } else { st = null; continue; }
+          } else { killRange(i); continue; }
         }
         continue;
-      } else { st = null; continue; }
+      } else { killRange(i); continue; }
     }
     const H = heightNow;
     // invalidação estrutural: fechamento além da borda do clímax por >1 ATR
-    if (acc && c.close < st.bot - 1.0 * atr && !st.spring) { st = null; continue; }
-    if (!acc && c.close > st.top + 1.0 * atr && !st.spring) { st = null; continue; }
+    if (acc && c.close < st.bot - 1.0 * atr && !st.spring) { killRange(i); continue; }
+    if (!acc && c.close > st.top + 1.0 * atr && !st.spring) { killRange(i); continue; }
     // ST (fim da Fase A)
     if (st.phase === 'A' && st.stIdx == null && st.arIdx != null) {
       const nearBot = acc ? (c.low <= st.bot + WYCK_CFG.stNearEdgeAtr * atr && c.close >= st.bot - 0.25 * atr)
@@ -1849,7 +1857,7 @@ function wyckMachine(candles, opts) {
         ev('ST', i, acc ? c.low : c.high);
         continue;
       }
-      if (deepBreak && i - st.arIdx > 3) { st = null; continue; }
+      if (deepBreak && i - st.arIdx > 3) { killRange(i); continue; }
     }
     // SPRING (ACC) / UTAD (DIST) — Fase C: penetração <=1 ATR, fecha de volta em <=3 barras
     if ((st.phase === 'B' || st.phase === 'C') && !st.spring) {
@@ -1862,7 +1870,16 @@ function wyckMachine(candles, opts) {
           if (backIn) {
             const vr = Math.max.apply(null, candles.slice(i, j + 1).map((k2, ix) => volRelAt(i + ix)));
             const type = vr < 1.0 ? 1 : vr <= 1.5 ? 2 : 3;
-            st.spring = { idx: i, confirmIdx: j, extreme: acc ? Math.min.apply(null, candles.slice(i, j + 1).map(k2 => k2.low)) : Math.max.apply(null, candles.slice(i, j + 1).map(k2 => k2.high)), volRel: +vr.toFixed(2), type, tested: false, failed: false };
+            const extreme0 = acc ? Math.min.apply(null, candles.slice(i, j + 1).map(k2 => k2.low)) : Math.max.apply(null, candles.slice(i, j + 1).map(k2 => k2.high));
+            const rec = {
+              id: st.id + ':' + i, rangeId: st.id, side: st.side, penetrationIdx: i, confirmIdx: j,
+              time: candles[j].time, extreme: +extreme0.toFixed(2), volRel: +vr.toFixed(2), type,
+              penAtr: +((pen / (ind.atr[i] || 1))).toFixed(3), closeBackBars: j - i,
+              barsSinceClimax: i - st.climaxIdx, rangeTop: st.top, rangeBot: st.bot,
+              testedIdx: null, failedIdx: null, failReason: null, strengthIdx: null,
+            };
+            springs.push(rec);
+            st.spring = { idx: i, confirmIdx: j, extreme: extreme0, volRel: +vr.toFixed(2), type, tested: false, failed: false, rec };
             st.phase = 'C'; st.barsInPhase = 0;
             ev(acc ? 'SPRING' : (i - st.climaxIdx >= 30 ? 'UTAD' : 'UT'), i, acc ? st.spring.extreme : st.spring.extreme);
             // Tipo 1: entrada imediata no fechamento de volta (Fase C agressiva)
@@ -1877,21 +1894,30 @@ function wyckMachine(candles, opts) {
       }
     }
     // TESTE do Spring/UTAD (<=6 barras, sem undercut) — gatilho de Fase C
+    // Modalidade A (antecipada): entrada no fechamento do candle que retornou à faixa
+    // (tipos 1-2). Classe de RISCO ALTO — a UI a marca como preliminar, nunca validada.
+    if (st.spring && !st.spring.aDone && i >= st.spring.confirmIdx) {
+      st.spring.aDone = true;
+      if ((o.entryMode === 'A' || o.entryMode === 'ACD') && !st.trigged && st.spring.type <= 2) {
+        emitSetup(acc ? 'SPRING_A' : 'UTAD_A', i, c.close, acc ? st.spring.extreme - 0.25 * atr : st.spring.extreme + 0.25 * atr, null);
+      }
+    }
     if (st.spring && !st.spring.tested && !st.spring.failed) {
       const since = i - st.spring.confirmIdx;
       const undercut = acc ? c.close < st.spring.extreme - WYCK_CFG.testUndercutAtr * atr : c.close > st.spring.extreme + WYCK_CFG.testUndercutAtr * atr;
-      if (undercut && since >= 1) { st.spring.failed = true; st.spring = null; if (st.phase === 'C') st.phase = 'B'; }
+      if (undercut && since >= 1) { if (st.spring.rec) { st.spring.rec.failedIdx = i; st.spring.rec.failReason = 'undercut'; } st.spring.failed = true; st.spring = null; if (st.phase === 'C') st.phase = 'B'; }
       else if (since >= 1 && since <= WYCK_CFG.testWindowBars) {
         const backToEdge = acc ? (c.low >= st.spring.extreme - 0.1 * atr && c.low <= st.bot + 0.75 * atr && c.close >= st.bot - 0.25 * atr)
                                : (c.high <= st.spring.extreme + 0.1 * atr && c.high >= st.top - 0.75 * atr && c.close <= st.top + 0.25 * atr);
         const volOk = volRelAt(i) < st.spring.volRel;
         if (backToEdge && volOk) {
           st.spring.tested = true;
+          if (st.spring.rec) st.spring.rec.testedIdx = i;
           ev(acc ? 'TEST' : 'UTEST', i, acc ? c.low : c.high);
           if ((o.entryMode === 'C' || o.entryMode === 'CD') && !st.trigged) {
             emitSetup(acc ? 'SPRING_TEST' : 'UTAD_TEST', i, c.close, acc ? st.spring.extreme - 0.25 * atr : st.spring.extreme + 0.25 * atr, null);
           }
-        } else if (since > WYCK_CFG.testWindowBars) { st.spring = null; if (st.phase === 'C') st.phase = 'B'; }
+        } else if (since > WYCK_CFG.testWindowBars) { if (st.spring.rec) { st.spring.rec.failedIdx = i; st.spring.rec.failReason = 'sem teste na janela'; } st.spring = null; if (st.phase === 'C') st.phase = 'B'; }
       }
     }
     // SOS / SOW — Fase D
@@ -1900,6 +1926,7 @@ function wyckMachine(candles, opts) {
       const sosNow = acc ? (c.close >= st.top && vr >= WYCK_CFG.sosVolRel && spreadA >= WYCK_CFG.sosSpreadAtr)
                          : (c.close <= st.bot && vr >= WYCK_CFG.sosVolRel && spreadA >= WYCK_CFG.sosSpreadAtr);
       if (sosNow) {
+        if (st.spring && st.spring.rec && st.spring.rec.strengthIdx == null) st.spring.rec.strengthIdx = i;
         st.sos = { idx: i, volRel: vr };
         st.phase = 'D'; st.barsInPhase = 0;
         ev(acc ? 'SOS' : 'SOW', i, c.close);
@@ -1937,19 +1964,45 @@ function wyckMachine(candles, opts) {
       if (broke) {
         if (st.phaseEIdx == null) { st.phaseEIdx = i; ev(acc ? 'JOC' : 'ICE', i, c.close); }
         st.phase = 'E';
-        if (i - st.phaseEIdx > WYCK_CFG.phaseEVisibleBars) { st = null; continue; }
+        if (i - st.phaseEIdx > WYCK_CFG.phaseEVisibleBars) { killRange(i); continue; }
       }
     }
   }
-  const fin = st ? {
-    side: st.side, id: st.id, phase: st.phase, top: st.top, bot: st.bot,
-    height: st.top != null && st.bot != null ? +(st.top - st.bot).toFixed(2) : null,
-    climaxIdx: st.climaxIdx, climaxTime: st.climaxTime, bars: n - st.climaxIdx,
-    events: st.events, springType: st.spring ? st.spring.type : null,
-    springState: st.spring ? (st.spring.tested ? 'testado' : st.spring.failed ? 'falhou' : 'aguarda teste') : null,
-    trigged: st.trigged,
-  } : null;
-  return { setups, state: fin };
+  // Ciclo de vida Hunter de um registro de spring (strings do brief §4)
+  const springLife = rec => {
+    if (!rec) return null;
+    if (rec.failedIdx != null) return 'INVALIDADO';
+    if (rec.strengthIdx != null) return 'CONFIRMADO · COM FORÇA';
+    if (rec.testedIdx != null) return 'CONFIRMADO';
+    return 'IDENTIFICADO · AGUARDA TESTE';
+  };
+  let fin = null;
+  if (st) {
+    const lastClose = candles[n - 1].close, lastAtr = ind.atr[n - 1] || 0;
+    const accF = st.side === 'ACC';
+    // Vigia (potencial): fase B/C com o fechamento a <=0,75xATR da borda, ainda sem spring
+    let springWatch = null;
+    if (!st.spring && (st.phase === 'B' || st.phase === 'C') && st.top != null && st.bot != null && lastAtr > 0) {
+      const distAtr = accF ? (lastClose - st.bot) / lastAtr : (st.top - lastClose) / lastAtr;
+      if (distAtr > -0.25 && distAtr <= 0.75) springWatch = { distAtr: +distAtr.toFixed(2), edge: accF ? 'SUPORTE' : 'RESISTÊNCIA', edgePrice: accF ? st.bot : st.top };
+    }
+    const activeRec = st.spring ? st.spring.rec : null;
+    const lastRec = springs.length ? springs[springs.length - 1] : null;
+    fin = {
+      side: st.side, id: st.id, phase: st.phase, top: st.top, bot: st.bot,
+      height: st.top != null && st.bot != null ? +(st.top - st.bot).toFixed(2) : null,
+      climaxIdx: st.climaxIdx, climaxTime: st.climaxTime, bars: n - st.climaxIdx,
+      events: st.events, springType: st.spring ? st.spring.type : null,
+      springState: st.spring ? (st.spring.tested ? 'testado' : st.spring.failed ? 'falhou' : 'aguarda teste') : null,
+      spring: st.spring ? { idx: st.spring.idx, confirmIdx: st.spring.confirmIdx, extreme: +st.spring.extreme.toFixed(2), volRel: st.spring.volRel, type: st.spring.type, tested: st.spring.tested, life: springLife(activeRec), rec: activeRec } : null,
+      springWatch,
+      lastSpring: lastRec && lastRec.rangeId === st.id && !st.spring ? { life: springLife(lastRec), rec: lastRec } : null,
+      sos: st.sos ? { idx: st.sos.idx, time: candles[st.sos.idx].time, volRel: +st.sos.volRel.toFixed(2) } : null,
+      lpsDone: !!st.lpsDone,
+      trigged: st.trigged,
+    };
+  }
+  return { setups, state: fin, springs };
 }
 function wyckOutcome(candles, setup) {
   const long = setup.dir === 'LONG';
@@ -1982,10 +2035,10 @@ function wyckBacktest(candles, opts) {
     })),
   };
 }
-// Comparador de modos de entrada: C (Spring/UTAD testado) × D (LPS/LPSY) × CD.
+// Comparador de modalidades: A (antecipada no fechamento do Spring) × C (teste) × D (LPS/LPSY) × CD.
 function wyckCompare(candles, opts) {
   const out = {};
-  ['C', 'D', 'CD'].forEach(m => {
+  ['A', 'C', 'D', 'CD'].forEach(m => {
     const bt = wyckBacktest(candles, Object.assign({}, opts || {}, { entryMode: m }));
     out[m] = { setups: bt.setups, trades: bt.trades, metrics: bt.metrics, byKind: bt.byKind, secondHalf: bt.secondHalf };
   });
@@ -2017,6 +2070,317 @@ function wyckNarrative(state, price) {
 }
 function fmtNum(v) { return v == null ? '—' : Math.round(v).toLocaleString('pt-BR'); }
 
+
+// ---------------------------------------------------------------------------
+// WYCKOFF HUNTER (v26) — Scanner MTF, Spring Hunter e Trade Intelligence.
+// Três motores independentes sobre a máquina causal acima:
+//  1) wyckMtfScan      — radar multitemporal + score de confluência (contexto,
+//                         NÃO probabilidade).
+//  2) wyckHunterPlan   — ciclo de vida do Spring/UTAD e planos por modalidade:
+//                         A antecipada (preliminar, risco alto), B confirmada
+//                         (teste ok) e C conservadora (LPS/LPSY). TP1/TP2/TP3.
+//  3) wyckSpringCalibration — calibração histórica dos Springs (buckets por
+//                         tipo/penetração/volume), treino 70% × teste 30%
+//                         SEM vazamento temporal. Nada aqui é promessa.
+// ---------------------------------------------------------------------------
+const WYCK_TF_MIN = { '1m': 1, '3m': 3, '5m': 5, '15m': 15, '30m': 30, '1h': 60, '2h': 120, '4h': 240, '6h': 360, '8h': 480, '12h': 720, '1d': 1440, '3d': 4320, '1w': 10080, '1M': 43200 };
+function wyckSpringLife(rec) {
+  if (!rec) return null;
+  if (rec.failedIdx != null) return 'INVALIDADO';
+  if (rec.strengthIdx != null) return 'CONFIRMADO · COM FORÇA';
+  if (rec.testedIdx != null) return 'CONFIRMADO';
+  return 'IDENTIFICADO · AGUARDA TESTE';
+}
+// Qualidade causal do Spring (0-100): regras sobre o que era observável no
+// momento do evento. É um score de contexto — NÃO é probabilidade.
+function wyckSpringQuality(rec) {
+  if (!rec) return null;
+  let s = 50;
+  if (rec.penAtr <= 0.35) s += 15; else if (rec.penAtr <= 0.7) s += 8;
+  if (rec.volRel >= 0.8 && rec.volRel <= 1.3) s += 12; else if (rec.volRel < 0.8) s += 6; else if (rec.volRel > 1.5) s -= 8;
+  if (rec.type === 1) s += 8;
+  if (rec.closeBackBars === 0) s += 6;
+  if (rec.testedIdx != null) s += 12;
+  if (rec.strengthIdx != null) s += 8;
+  return Math.max(0, Math.min(100, Math.round(s)));
+}
+function wyckSpringBucketKey(rec) {
+  const pen = rec.penAtr <= 0.35 ? 'pen≤0,35' : rec.penAtr <= 0.7 ? 'pen≤0,7' : 'pen>0,7';
+  const vol = rec.volRel < 1 ? 'vol<1' : rec.volRel <= 1.5 ? 'vol1-1,5' : 'vol>1,5';
+  return 'Tipo ' + rec.type + ' · ' + pen + ' · ' + vol;
+}
+// Dimensionamento por risco (paper): quantidade, nocional, margem e alertas.
+function wyckSizePosition(balance, riskPct, entry, stop, leverage) {
+  const bal = +balance > 0 ? +balance : 1000;
+  const rp = +riskPct > 0 ? +riskPct : 1;
+  const lev = Math.max(1, +leverage || 1);
+  const riskUsd = bal * rp / 100;
+  const dist = Math.abs(entry - stop) || 1;
+  const qty = riskUsd / dist;
+  const notional = qty * entry;
+  const margin = notional / lev;
+  const stopDistPct = dist / entry * 100;
+  const warnings = [];
+  if (stopDistPct > 2.5) warnings.push('STOP DISTANTE (' + stopDistPct.toFixed(2) + '%): considere não operar — uma oportunidade perdida custa menos que uma operação ruim');
+  if (margin > bal) warnings.push('Margem necessária (US$ ' + margin.toFixed(0) + ') excede o saldo — reduza o tamanho ou opere menor');
+  if (lev > 10) warnings.push('Alavancagem alta (' + lev + 'x): a liquidação fica perto do stop');
+  return { riskUsd: +riskUsd.toFixed(2), qty: +qty.toFixed(6), notional: +notional.toFixed(2), margin: +margin.toFixed(2), leverage: lev, stopDistPct: +stopDistPct.toFixed(2), warnings };
+}
+// Níveis TP1/TP2/TP3: TP1 = 1ª barreira (zona S/R v2 ou borda oposta),
+// TP2 = 2/3 do movimento medido, TP3 = projeção completa da causa.
+function wyckLevels(dir, entry, stop, stW, zones) {
+  const long = dir === 'LONG', sign = long ? 1 : -1;
+  const risk = Math.abs(entry - stop) || 1;
+  const H = Math.abs((stW.top || 0) - (stW.bot || 0));
+  let tp3 = long ? stW.top + H : stW.bot - H;
+  if (!(Math.abs(tp3 - entry) / risk >= 1.5)) tp3 = entry + sign * 2 * risk;
+  let tp1 = null;
+  if (zones && zones.length) {
+    const cand = zones.filter(z => long ? z.mid > entry : z.mid < entry)
+      .sort((x, y) => long ? x.mid - y.mid : y.mid - x.mid)[0];
+    if (cand) tp1 = long ? cand.bottom : cand.top;
+  }
+  const bad1 = tp1 == null || (long ? (tp1 <= entry || tp1 >= tp3) : (tp1 >= entry || tp1 <= tp3));
+  if (bad1) tp1 = long ? stW.top : stW.bot;
+  if (long ? (tp1 <= entry || tp1 >= tp3) : (tp1 >= entry || tp1 <= tp3)) tp1 = entry + sign * 0.38 * Math.abs(tp3 - entry);
+  let tp2 = entry + sign * 0.66 * Math.abs(tp3 - entry);
+  if (long ? tp2 <= tp1 : tp2 >= tp1) tp2 = (tp1 + tp3) / 2;
+  const rr = t => +((Math.abs(t - entry) / risk)).toFixed(2);
+  return { entry: +entry.toFixed(2), stop: +stop.toFixed(2), tp1: +tp1.toFixed(2), tp2: +tp2.toFixed(2), tp3: +tp3.toFixed(2), rr1: rr(tp1), rr2: rr(tp2), rr3: rr(tp3), risk: +risk.toFixed(2) };
+}
+// Plano Hunter do range ATIVO (1 timeframe estrutural). Modalidades:
+//  A antecipada  — fechamento do candle de retorno do Spring (PRELIMINAR).
+//  B confirmada  — teste bem-sucedido (VALIDADA) ou aguardando teste.
+//  C conservadora— LPS/LPSY após SOS/SOW (VALIDADA) ou aguardando.
+// Linha amarela no gráfico só para VALIDADA; A é sempre preliminar/tracejada.
+function wyckHunterPlan(candles, opts) {
+  const o = opts || {};
+  const plan = { status: 'SEM SETUP OPERACIONAL', side: null, phase: null, dir: null, spring: null, springWatch: null, quality: null, modalities: {}, justification: [], invalidation: '', sizing: null, calibration: null, state: null, setups: [] };
+  if (!candles || candles.length < 90) { plan.invalidation = 'Histórico insuficiente para a estrutura (mínimo de 90 candles fechados).'; return plan; }
+  const m = wyckMachine(candles, { entryMode: 'CD', withOutcome: true, feePct: o.feePct });
+  const st = m.state;
+  plan.state = st; plan.setups = m.setups;
+  if (!st) { plan.invalidation = 'Sem trading range Wyckoff ativo: nenhuma causa construída, nenhuma operação. Isto NÃO é um sinal — é o sistema dizendo que não há setup.'; return plan; }
+  const ind = extremeIndicators(candles);
+  const acc = st.side === 'ACC', dir = acc ? 'LONG' : 'SHORT', sign = acc ? 1 : -1;
+  plan.side = st.side; plan.phase = st.phase; plan.dir = dir; plan.springWatch = st.springWatch;
+  const atrAt = i => ind.atr[i] || candles[i].close * 0.01;
+  const minRiskStop = (entry, stopRaw, i) => {
+    const mr = 0.75 * atrAt(i);
+    return Math.abs(entry - stopRaw) < mr ? entry - sign * mr : stopRaw;
+  };
+  const rec = st.spring ? st.spring.rec : (st.lastSpring ? st.lastSpring.rec : null);
+  const life = rec ? wyckSpringLife(rec) : (st.springWatch ? 'POTENCIAL' : null);
+  plan.spring = rec ? { life, type: rec.type, volRel: rec.volRel, penAtr: rec.penAtr, extreme: rec.extreme, confirmIdx: rec.confirmIdx, testedIdx: rec.testedIdx, failedIdx: rec.failedIdx, failReason: rec.failReason } : null;
+  plan.quality = rec ? wyckSpringQuality(rec) : null;
+  plan.justification.push('Estrutura de ' + (acc ? 'acumulação' : 'distribuição') + ' · Fase ' + st.phase + ' · ' + st.bars + ' barras de causa' + (st.top != null ? ' (range $' + fmtNum(st.bot) + '–$' + fmtNum(st.top) + ')' : '') + '.');
+  if (rec) {
+    plan.justification.push((acc ? 'Spring: varredura abaixo do suporte' : 'UTAD: varredura acima da resistência') + ' com penetração de ' + rec.penAtr + '×ATR' +
+      (rec.closeBackBars === 0 ? ' e retorno à faixa no mesmo candle' : ' e retorno à faixa em ' + rec.closeBackBars + ' barra(s)') +
+      '; volume relativo ' + rec.volRel + '× (tipo ' + rec.type + ').');
+    if (rec.testedIdx != null) plan.justification.push('Teste bem-sucedido ' + (rec.testedIdx - rec.confirmIdx) + ' barra(s) após o retorno, sem nova penetração profunda e com volume menor.');
+    if (rec.strengthIdx != null) plan.justification.push('SOS/SOW confirmado após o evento — a demanda/oferta assumiu a estrutura.');
+  } else if (st.springWatch) {
+    plan.justification.push('Preço a ' + st.springWatch.distAtr + '×ATR da borda de ' + st.springWatch.edge.toLowerCase() + ' — zona de possível Spring/UTAD em formação (ainda não é sinal).');
+  }
+  const setupBC = kinds => m.setups.filter(s2 => s2.rangeId === st.id && kinds.includes(s2.kind)).pop() || null;
+  // --- Modalidade A (antecipada) ---
+  const modA = { label: 'A · Antecipada (fechamento do Spring)', status: '—', levels: null, note: 'Sem Spring identificado.' };
+  if (rec && rec.failedIdx == null) {
+    const entryA = candles[rec.confirmIdx].close;
+    const stopA = minRiskStop(entryA, acc ? rec.extreme - 0.25 * atrAt(rec.confirmIdx) : rec.extreme + 0.25 * atrAt(rec.confirmIdx), rec.confirmIdx);
+    modA.levels = wyckLevels(dir, entryA, stopA, st, o.zones);
+    if (rec.type === 3) { modA.status = 'NÃO LIBERADA'; modA.note = 'Shakeout tipo 3 (volume >1,5×): exige teste antes de qualquer entrada.'; modA.levels = null; }
+    else if (rec.testedIdx != null) { modA.status = 'EXPIRADA'; modA.note = 'O teste já ocorreu — a janela antecipada passou; use a modalidade B.'; }
+    else { modA.status = 'PRELIMINAR · RISCO ALTO'; modA.note = 'Entrada no retorno à faixa, ANTES do teste. Classe preliminar — nunca validada automaticamente.'; }
+  } else if (rec && rec.failedIdx != null) { modA.status = 'INVALIDADO'; modA.note = 'Spring invalidado (' + rec.failReason + ').'; }
+  plan.modalities.A = modA;
+  // --- Modalidade B (confirmada: teste) ---
+  const modB = { label: 'B · Confirmada (teste do Spring/UTAD)', status: '—', levels: null, note: 'Sem Spring no range.' };
+  const sB = setupBC(['SPRING_TEST', 'UTAD_TEST', 'SPRING_T1', 'UTAD_T1']);
+  if (sB) {
+    modB.status = 'VALIDADA'; modB.note = 'Gatilho de Fase C executado em ' + new Date(sB.time).toLocaleString('pt-BR') + ' · resultado atual: ' + sB.status + '.';
+    modB.levels = wyckLevels(dir, sB.entry, sB.stop, st, o.zones);
+    modB.levels.tp3 = sB.target; modB.levels.rr3 = +((Math.abs(sB.target - sB.entry) / Math.abs(sB.entry - sB.stop))).toFixed(2);
+  } else if (rec && rec.failedIdx == null && rec.testedIdx == null) {
+    const entryRef = acc ? st.bot : st.top;
+    const stopRef = minRiskStop(entryRef, acc ? rec.extreme - 0.25 * atrAt(rec.confirmIdx) : rec.extreme + 0.25 * atrAt(rec.confirmIdx), rec.confirmIdx);
+    modB.status = 'EM FORMAÇÃO'; modB.note = 'Aguardando teste da zona em até 6 barras, sem undercut e com volume menor. Níveis projetados a partir da borda.';
+    modB.levels = wyckLevels(dir, entryRef, stopRef, st, o.zones);
+  } else if (rec && rec.failedIdx != null) { modB.status = 'INVALIDADO'; modB.note = 'Spring falhou (' + rec.failReason + ').'; }
+  plan.modalities.B = modB;
+  // --- Modalidade C (conservadora: LPS/LPSY) ---
+  const modC = { label: 'C · Conservadora (LPS/LPSY)', status: '—', levels: null, note: 'Aguardando SOS/SOW (Fase D).' };
+  const sC = setupBC(['LPS', 'LPSY']);
+  if (sC) {
+    modC.status = 'VALIDADA'; modC.note = 'LPS/LPSY executado · resultado atual: ' + sC.status + '.';
+    modC.levels = wyckLevels(dir, sC.entry, sC.stop, st, o.zones);
+    modC.levels.tp3 = sC.target; modC.levels.rr3 = +((Math.abs(sC.target - sC.entry) / Math.abs(sC.entry - sC.stop))).toFixed(2);
+  } else if (st.lpsDone) {
+    const evL = st.events.filter(x => x.type === 'LPS' || x.type === 'LPSY').pop();
+    if (evL) {
+      const entryL = candles[evL.idx].close;
+      const stopL = minRiskStop(entryL, acc ? candles[evL.idx].low - 0.25 * atrAt(evL.idx) : candles[evL.idx].high + 0.25 * atrAt(evL.idx), evL.idx);
+      modC.levels = wyckLevels(dir, entryL, stopL, st, o.zones);
+      const oc = wyckOutcome(candles, { dir, entry: modC.levels.entry, stop: modC.levels.stop, target: modC.levels.tp3, fillIdx: evL.idx });
+      modC.status = 'VALIDADA'; modC.note = 'LPS/LPSY executado (confirmação histórica — o 1º gatilho deste range foi a modalidade B) · desfecho: ' + oc.status + '.';
+    }
+  } else if (st.sos) {
+    const entryRef = acc ? st.top : st.bot;
+    const stopRef = minRiskStop(entryRef, acc ? entryRef - 0.3 * atrAt(st.sos.idx) : entryRef + 0.3 * atrAt(st.sos.idx), st.sos.idx);
+    modC.status = 'AGUARDANDO LPS'; modC.note = 'SOS/SOW já ocorreu — falta o retorno à zona (LPS/LPSY) com volume baixo. Níveis projetados.';
+    modC.levels = wyckLevels(dir, entryRef, stopRef, st, o.zones);
+  }
+  plan.modalities.C = modC;
+  // --- status geral + invalidação + sizing ---
+  if (modB.status === 'VALIDADA' || modC.status === 'VALIDADA') plan.status = 'OPORTUNIDADE VALIDADA';
+  else if (rec && rec.failedIdx == null) plan.status = 'EM FORMAÇÃO — AGUARDANDO TESTE';
+  else if (st.springWatch) plan.status = 'SPRING POTENCIAL EM APROXIMAÇÃO';
+  else plan.status = 'SEM SETUP OPERACIONAL';
+  const invExtreme = rec ? rec.extreme : (acc ? st.bot : st.top);
+  plan.invalidation = (acc
+    ? 'Fechamento abaixo de $' + fmtNum(invExtreme - 0.25 * atrAt(Math.max(0, candles.length - 1))) + ' (além da invalidação do Spring), novo fechamento >1×ATR abaixo do fundo do range, ou retorno sem teste na janela de 6 barras.'
+    : 'Fechamento acima de $' + fmtNum(invExtreme + 0.25 * atrAt(Math.max(0, candles.length - 1))) + ' (além da invalidação do UTAD), novo fechamento >1×ATR acima do topo do range, ou retorno sem teste na janela de 6 barras.');
+  const primary = modB.status === 'VALIDADA' ? modB : (modC.status === 'VALIDADA' ? modC : null);
+  if (primary && primary.levels && o.balance != null) {
+    plan.sizing = wyckSizePosition(o.balance, o.riskPct, primary.levels.entry, primary.levels.stop, o.leverage);
+    plan.modalities.primary = primary.label;
+  }
+  if (o.calibration && rec && o.calibration.train) {
+    const k = wyckSpringBucketKey(rec);
+    const tr = o.calibration.train[k] || null, te = o.calibration.test ? o.calibration.test[k] : null;
+    plan.calibration = { bucket: k, train: tr, test: te, n: o.calibration.n };
+    if (tr && tr.n >= 8) plan.justification.push('Calibração histórica deste tipo de Spring (treino, n=' + tr.n + '): acerto ' + tr.winrate + '% · PF ' + tr.profitFactor + ' · expectativa ' + tr.expectancyR + 'R. Não é promessa — é a taxa observada no passado carregado.');
+  }
+  if (o.facts) plan.justification = plan.justification.concat(o.facts);
+  return plan;
+}
+// Calibração causal de Springs: buckets por tipo/penetração/volume, split
+// temporal 70/30 (treino × teste fora da amostra). Retorna taxas observadas.
+function wyckSpringCalibration(candles, opts) {
+  const m = wyckMachine(candles, { entryMode: 'C', withOutcome: true, feePct: (opts || {}).feePct });
+  const joined = [];
+  m.springs.forEach(rec => {
+    if (rec.testedIdx == null) return;
+    const s = m.setups.find(x => x.rangeId === rec.rangeId && x.confirmIdx === rec.testedIdx && (x.status === 'LUCRO' || x.status === 'PREJUIZO'));
+    if (s) joined.push({ rec, setup: s });
+  });
+  const cut = Math.floor(joined.length * 0.7);
+  const agg = arr => {
+    const by = {};
+    arr.forEach(j => { const k = wyckSpringBucketKey(j.rec); (by[k] = by[k] || []).push(j.setup); });
+    const out = {};
+    Object.keys(by).forEach(k => { out[k] = btiMetrics(by[k]); });
+    return out;
+  };
+  const wrap = arr => btiMetrics(arr.map(j => j.setup));
+  return { n: joined.length, cutoffIdx: cut, train: agg(joined.slice(0, cut)), test: agg(joined.slice(cut)), overallTrain: wrap(joined.slice(0, cut)), overallTest: wrap(joined.slice(cut)) };
+}
+// Scanner multitemporal: radar por TF + resposta "qual é a estrutura
+// predominante" + alinhamentos + score de confluência (contexto, não
+// probabilidade). opts: {hunter (plano 1h), liquidityScore (0-10)}.
+function wyckMtfScan(seriesByTf, opts) {
+  const o = opts || {};
+  const rows = [];
+  Object.keys(seriesByTf || {}).forEach(tf => {
+    const cs = seriesByTf[tf];
+    const base = { tf, minutes: WYCK_TF_MIN[tf] || 60, cond: 'SEM DADOS', side: null, phase: null, springLife: null, springVolRel: null, springType: null, lastEvent: null, bars: 0, trend: 'NEUTRO', top: null, bot: null, time: 0 };
+    if (!cs || cs.length < 90) { rows.push(base); return; }
+    let trend = 'NEUTRO';
+    try { const rg = btiRegime(cs, extremeIndicators(cs), cs.length - 1); if (rg) trend = rg.regime === 'UPTREND' ? 'ALTA' : rg.regime === 'DOWNTREND' ? 'BAIXA' : 'NEUTRO'; } catch (e) {}
+    const m = wyckMachine(cs, { entryMode: 'CD', withOutcome: false });
+    const st = m.state;
+    let cond = trend === 'ALTA' ? 'TENDÊNCIA DE ALTA' : trend === 'BAIXA' ? 'TENDÊNCIA DE BAIXA' : 'NEUTRO';
+    let springLife = null;
+    if (st) {
+      cond = (st.side === 'ACC' ? 'ACUMULAÇÃO' : 'DISTRIBUIÇÃO') + ' · FASE ' + st.phase;
+      if (st.spring) { springLife = st.spring.life; base.springVolRel = st.spring.volRel; base.springType = st.spring.type; }
+      else if (st.lastSpring) springLife = st.lastSpring.life;
+      else if (st.springWatch) springLife = 'POTENCIAL';
+    }
+    const lastEv = st && st.events.length ? st.events[st.events.length - 1] : null;
+    rows.push(Object.assign(base, { cond, side: st ? st.side : null, phase: st ? st.phase : null, springLife, lastEvent: lastEv ? lastEv.type : null, bars: st ? st.bars : 0, trend, top: st ? st.top : null, bot: st ? st.bot : null, time: cs[cs.length - 1].time }));
+  });
+  let wAcc = 0, wDist = 0, wUp = 0, wDown = 0, wTot = 0;
+  rows.forEach(r => { const w = Math.min(r.minutes, 1440); wTot += w; if (r.side === 'ACC') wAcc += w; else if (r.side === 'DIST') wDist += w; if (r.trend === 'ALTA') wUp += w; else if (r.trend === 'BAIXA') wDown += w; });
+  const predominant = wAcc > 0 && wAcc >= wDist ? 'ACUMULAÇÃO' : wDist > wAcc ? 'DISTRIBUIÇÃO' : wUp >= wDown && wUp > 0 ? 'TENDÊNCIA DE ALTA' : wDown > 0 ? 'TENDÊNCIA DE BAIXA' : 'INDEFINIDA';
+  const higherAcc = rows.some(r => r.minutes >= 60 && r.side === 'ACC' && (r.phase === 'B' || r.phase === 'C'));
+  const higherDist = rows.some(r => r.minutes >= 60 && r.side === 'DIST' && (r.phase === 'B' || r.phase === 'C'));
+  const lowerSpringLong = rows.some(r => r.minutes <= 15 && r.side === 'ACC' && r.springLife && r.springLife.indexOf('CONFIRMADO') === 0);
+  const lowerSpringShort = rows.some(r => r.minutes <= 15 && r.side === 'DIST' && r.springLife && r.springLife.indexOf('CONFIRMADO') === 0);
+  const alignedSpring = (higherAcc && lowerSpringLong) || (higherDist && lowerSpringShort);
+  const byMinutesDesc = rows.slice().sort((x, y) => y.minutes - x.minutes);
+  const bestSpringRow = byMinutesDesc.find(r => r.springLife && r.springLife.indexOf('CONFIRMADO') === 0) ||
+    byMinutesDesc.find(r => r.springLife === 'IDENTIFICADO · AGUARDA TESTE') ||
+    byMinutesDesc.find(r => r.springLife === 'POTENCIAL') || null;
+  const conflict = !!bestSpringRow && ((bestSpringRow.side === 'ACC' && predominant === 'DISTRIBUIÇÃO') || (bestSpringRow.side === 'DIST' && predominant === 'ACUMULAÇÃO'));
+  // Score de confluência (0-100) — contexto ponderado, NÃO probabilidade.
+  const parts = { contexto: 0, spring: 0, volume: 0, liquidez: 0, confirmação: 0, alinhamento: 0, rr: 0 };
+  if (wTot > 0) parts.contexto = Math.round(25 * Math.max(wAcc, wDist, wUp, wDown) / wTot);
+  if (bestSpringRow && bestSpringRow.springLife) {
+    const L = bestSpringRow.springLife;
+    parts.spring = L.indexOf('COM FORÇA') >= 0 ? 25 : L.indexOf('CONFIRMADO') === 0 ? 21 : L === 'IDENTIFICADO · AGUARDA TESTE' ? 13 : L === 'POTENCIAL' ? 6 : 0;
+    parts.confirmação = L.indexOf('COM FORÇA') >= 0 ? 15 : L.indexOf('CONFIRMADO') === 0 ? 12 : L === 'IDENTIFICADO · AGUARDA TESTE' ? 6 : L === 'POTENCIAL' ? 2 : 0;
+    const vr = bestSpringRow.springVolRel;
+    parts.volume = vr == null ? 6 : (vr >= 0.8 && vr <= 1.3 ? 15 : vr < 0.8 ? 10 : vr <= 1.5 ? 12 : 6);
+  }
+  parts.liquidez = o.liquidityScore != null ? Math.max(0, Math.min(10, Math.round(o.liquidityScore))) : 5;
+  if (alignedSpring) parts.alinhamento = 5; else if (higherAcc || higherDist || lowerSpringLong || lowerSpringShort) parts.alinhamento = 2;
+  if (o.hunter && o.hunter.modalities) {
+    const prim = o.hunter.modalities[o.hunter.modalities.primary ? (o.hunter.modalities.primary.indexOf('B') === 0 ? 'B' : 'C') : null] ||
+      o.hunter.modalities.B || o.hunter.modalities.C;
+    if (prim && prim.levels) parts.rr = prim.levels.rr3 >= 3 ? 5 : prim.levels.rr3 >= 2 ? 3 : 1;
+  }
+  const total = Math.min(100, Object.values(parts).reduce((s2, v) => s2 + v, 0));
+  return {
+    rows, predominant, weights: { acc: wAcc, dist: wDist, up: wUp, down: wDown, total: wTot },
+    higherAcc, higherDist, lowerSpringLong, lowerSpringShort, alignedSpring, conflict,
+    bestSpring: bestSpringRow ? { tf: bestSpringRow.tf, life: bestSpringRow.springLife, side: bestSpringRow.side } : null,
+    score: { total, parts },
+  };
+}
+// --- Liquidez observável (dados públicos Binance; nada é inferido aqui) ---
+// CVD pelo fluxo taker das velas: delta = 2×takerBuy − volume (proxy honesto
+// do fluxo agressor; o CVD tick-a-tick exigiria aggTrades).
+function wyckTakerCvd(candles, lookback) {
+  if (!candles || !candles.length) return null;
+  const lb = Math.min(lookback || 100, candles.length);
+  let cum = 0, buyVol = 0, sellVol = 0, ok = false;
+  for (let i = candles.length - lb; i < candles.length; i++) {
+    const tb = candles[i].takerBuy;
+    if (tb == null || !isFinite(tb)) continue;
+    ok = true;
+    const v = candles[i].volume || 0;
+    cum += 2 * tb - v; buyVol += tb; sellVol += Math.max(0, v - tb);
+  }
+  if (!ok) return null;
+  return { bars: lb, delta: +cum.toFixed(2), buyVol: +buyVol.toFixed(2), sellVol: +sellVol.toFixed(2), buyShare: (buyVol + sellVol) > 0 ? +(100 * buyVol / (buyVol + sellVol)).toFixed(1) : null };
+}
+function wyckOiContext(hist) {
+  if (!hist || hist.length < 2) return null;
+  const tOf = h => h.timestamp != null ? h.timestamp : h.time;
+  const last = hist[hist.length - 1], t1 = tOf(last);
+  const ago = ms => { let best = hist[0]; hist.forEach(h => { if (Math.abs(tOf(h) - (t1 - ms)) < Math.abs(tOf(best) - (t1 - ms))) best = h; }); return best; };
+  const chg = h0 => h0 && +h0.sumOpenInterest > 0 ? +(((+last.sumOpenInterest / +h0.sumOpenInterest) - 1) * 100).toFixed(2) : null;
+  return { now: +last.sumOpenInterest, time: t1, change24hPct: chg(ago(24 * 3600000)), change7dPct: chg(ago(7 * 24 * 3600000)), bars: hist.length };
+}
+function wyckFundingContext(hist) {
+  if (!hist || !hist.length) return null;
+  const rates = hist.map(h => +h.fundingRate).filter(isFinite);
+  if (!rates.length) return null;
+  const last = rates[rates.length - 1];
+  let streak = 0;
+  if (last !== 0) for (let i = rates.length - 1; i >= 0 && Math.sign(rates[i]) === Math.sign(last); i--) streak++;
+  const sorted = rates.slice().sort((a, b) => a - b);
+  return { last: +(last * 100).toFixed(4), min: +(sorted[0] * 100).toFixed(4), max: +(sorted[sorted.length - 1] * 100).toFixed(4), streak, pctRank: +(100 * rates.filter(r => r < last).length / rates.length).toFixed(0), n: rates.length };
+}
+function wyckLsContext(hist) {
+  if (!hist || !hist.length) return null;
+  const last = hist[hist.length - 1];
+  const la = +last.longAccount || 0, sa = +last.shortAccount || 0;
+  return { longPct: +(la * 100).toFixed(1), shortPct: +(sa * 100).toFixed(1), ratio: sa > 0 ? +(la / sa).toFixed(2) : null, time: last.timestamp };
+}
+
 // Exporta para testes em Node (inofensivo no navegador).
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
@@ -2030,5 +2394,6 @@ if (typeof module !== 'undefined' && module.exports) {
     btiSetupOutcome, btiTradeR, btiFindSetups, btiMetrics, btiBacktest, btiCompareTiming,
     srPivots, srEpisodes, srBuildZones, srVolumeProfile, srMtfZones, srConfluence2, srTargetZone2, srEqualExtremes, srCompareSystems,
     WYCK_CFG, wyckMachine, wyckBacktest, wyckCompare, wyckNarrative, wyckClimaxAt,
+    WYCK_TF_MIN, wyckSpringLife, wyckSpringQuality, wyckSpringBucketKey, wyckSizePosition, wyckLevels, wyckHunterPlan, wyckMtfScan, wyckSpringCalibration, wyckTakerCvd, wyckOiContext, wyckFundingContext, wyckLsContext,
   };
 }

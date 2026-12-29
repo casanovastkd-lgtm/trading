@@ -15,7 +15,7 @@
  *  - O gráfico plota SOMENTE a chamada cometida (nunca o plano instantâneo
  *    do TF em tela, que oscila a cada tick).
  */
-const TFS = ['1m', '5m', '15m', '30m', '1h', '4h', '1d'];
+const TFS = ['1m', '3m', '5m', '15m', '30m', '1h', '2h', '4h', '6h', '8h', '12h', '1d', '3d', '1w', '1M'];
 const AUDIT_BASE = ['BTCUSDT']; // FOCO ABSOLUTO: somente BTC/USDT é analisado
 const SWING = 5;             // sensibilidade SMC interna (visual) — NÃO é parâmetro do usuário
 const VIGIL_SEC = 20;        // cadência fixa de vigília (segundos) — sempre ligado
@@ -345,6 +345,22 @@ function updateChart(res) {
       chip.textContent = `🧭 Wyckoff: range de ${accW ? 'acumulação' : 'distribuição'} · fase ${ws2.phase}${ws2.top != null ? ` · $${fmtP(ws2.bot)}–$${fmtP(ws2.top)}` : ''} — ${ws2.phase === 'A' || ws2.phase === 'B' ? 'sem entrada (só contexto)' : 'aguardando gatilho · modo ' + (state.wyckMode || 'CD')}`;
       chip.className = 'chart-call mono';
     }
+    // SPRING HUNTER: linha de invalidação (extrema) + TPs só da modalidade VALIDADA ativa;
+    // modalidade A (preliminar) aparece tracejada em cinza — nunca como entrada validada.
+    const hp = state.wyckHunter;
+    if (hp && hp.spring && hp.spring.life !== 'INVALIDADO') {
+      addLine(hp.spring.extreme, accW ? 'rgba(246,70,93,0.75)' : 'rgba(14,203,129,0.75)', (accW ? 'INVAL SPRING $' : 'INVAL UTAD $') + fmtP(hp.spring.extreme), LS.Dashed, false);
+    }
+    const hLvOf = k => hp && hp.modalities && hp.modalities[k] && hp.modalities[k].status === 'VALIDADA' ? hp.modalities[k].levels : null;
+    const hLv = (wLast && wLast.status === 'ATIVO') ? (['LPS', 'LPSY'].includes(wLast.kind) ? hLvOf('C') : hLvOf('B')) : null;
+    if (hLv) {
+      addLine(hLv.tp1, 'rgba(14,203,129,0.75)', 'TP1 $' + fmtP(hLv.tp1), LS.Dashed);
+      addLine(hLv.tp2, 'rgba(14,203,129,0.9)', 'TP2 $' + fmtP(hLv.tp2), LS.Dashed);
+      addLine(hLv.tp3, '#0ecb81', 'TP3 $' + fmtP(hLv.tp3), LS.Solid);
+    } else if (hp && hp.modalities && hp.modalities.A && hp.modalities.A.status.indexOf('PRELIMINAR') === 0 && hp.modalities.A.levels) {
+      addLine(hp.modalities.A.levels.entry, 'rgba(148,163,184,0.9)', 'A PRELIMINAR $' + fmtP(hp.modalities.A.levels.entry), LS.Dashed, false);
+      addLine(hp.modalities.A.levels.stop, 'rgba(148,163,184,0.7)', 'STOP-A $' + fmtP(hp.modalities.A.levels.stop), LS.Dashed, false);
+    }
   }
 
   const markers = [];
@@ -552,6 +568,18 @@ async function updateBTI(refCandles) {
     }
     // WYCKOFF: máquina de estados sobre candles 1h FECHADOS (causal; nunca no candle em formação)
     try { state.wyck = wyckMachine(cs, { entryMode: state.wyckMode || 'CD' }); } catch (e) { state.wyck = null; }
+    // SPRING HUNTER: plano com modalidades A/B/C + TP1-3 + sizing (1h fechado)
+    try {
+      state.wyckHunter = wyckHunterPlan(cs, {
+        zones: state.srZones || null,
+        calibration: state.wyckCal || null,
+        balance: parseFloat(($('balance') || {}).value) || 1000,
+        riskPct: parseFloat(($('riskPct') || {}).value) || 1,
+        leverage: state.wyckLeverage || 5,
+        facts: wyckLiqFacts(),
+      });
+    } catch (e) { state.wyckHunter = null; }
+    try { wyckAlertCheck(); } catch (e) {}
     const trendsFn = btiTrendsFnFor(cs);
     const rejected = [];
     const setups = btiFindSetups(cs, { trendsFn, rejectedOut: rejected, candles15m: state.bti15m || null });
@@ -583,6 +611,8 @@ async function updateBTI(refCandles) {
       state.btiCompare = btiCompareTiming(cs, { trendsFn });
       try { state.btiSrCompare = srCompareSystems(cs, { trendsFn, candles15m: state.bti15m || null }); } catch (e) { state.btiSrCompare = null; }
       try { state.wyckCompare = wyckCompare(cs, {}); } catch (e) { state.wyckCompare = null; }
+      try { state.wyckCal = wyckSpringCalibration(cs, {}); } catch (e) { state.wyckCal = null; }
+      if (!state.mtfTs || Date.now() - state.mtfTs > 5 * 60 * 1000) scheduleMtfScan();
       state.btiStatsKey = key;
     }
     renderBTI();
@@ -693,6 +723,9 @@ function renderBTI() {
     }
     renderBTIHistory();
     renderWyckoff();
+    renderHunter();
+    renderRadar();
+    renderLiquidity();
   } catch (e) { /* idem */ }
 }
 function renderWyckoff() {
@@ -749,6 +782,240 @@ function renderWyckoff() {
         `<br><span class="muted">Mesmo histórico, cálculo causal, custos de 0,14% incluídos. Não é promessa de resultado.</span>`
       : 'Comparador C/D/CD: calculando sobre o histórico 1h…';
   } catch (e) { /* painel Wyckoff nunca quebra o terminal */ }
+}
+
+/* ---------------- WYCKOFF HUNTER (v26): scan MTF, Spring Hunter, liquidez ----------------
+   Três motores sobre a máquina Wyckoff causal: RADAR (15 TFs), SPRING HUNTER
+   (ciclo de vida + modalidades A/B/C com TP1-3) e LIQUIDEZ (OI/funding/L-S/
+   CVD taker/liquidações/book — sempre rotulados como observados). Alertas:
+   toast + notificação do navegador + som + webhook opcional do usuário. */
+function fmtNum0(v) { return Math.round(+v || 0).toLocaleString('pt-BR'); }
+function depthImbalance(depth) {
+  if (!depth || !depth.bids || !depth.asks || !depth.bids.length || !depth.asks.length) return null;
+  const mid = (parseFloat(depth.bids[0][0]) + parseFloat(depth.asks[0][0])) / 2;
+  if (!(mid > 0)) return null;
+  const sum = arr => arr.reduce((s2, lvl) => { const p = +lvl[0], q = +lvl[1]; return (isFinite(p) && isFinite(q) && Math.abs(p / mid - 1) <= 0.005) ? s2 + p * q : s2; }, 0);
+  const b = sum(depth.bids), a = sum(depth.asks);
+  return { bidUsd: b, askUsd: a, bidShare: (b + a) > 0 ? +(100 * b / (b + a)).toFixed(1) : null, mid };
+}
+function pruneForceEvents() {
+  const cut = Date.now() - 15 * 60 * 1000;
+  const arr = state.forceEvents || (state.forceEvents = []);
+  while (arr.length && arr[0].t < cut) arr.shift();
+}
+function forceAgg15m() {
+  pruneForceEvents();
+  let longLiq = 0, shortLiq = 0;
+  (state.forceEvents || []).forEach(f => { if (f.side === 'SELL') longLiq += f.usd; else shortLiq += f.usd; }); // SELL forçado = LONG liquidado
+  return { longLiqUsd: longLiq, shortLiqUsd: shortLiq, n: (state.forceEvents || []).length };
+}
+function startForceOrderWs() {
+  try {
+    if (typeof WebSocket === 'undefined' || state.forceWs) return;
+    const ws = new WebSocket('wss://fstream.binance.com/ws/!forceOrder@arr');
+    state.forceWs = ws;
+    state.forceEvents = state.forceEvents || [];
+    ws.onmessage = ev => {
+      try {
+        const msg = JSON.parse(ev.data);
+        const o = msg && msg.data && msg.data.o;
+        if (!o || o.s !== 'BTCUSDT') return;
+        const usd = (+o.ap || 0) * (+o.q || 0);
+        if (!(usd > 0)) return;
+        state.forceEvents.push({ t: Date.now(), side: o.S, usd });
+        pruneForceEvents();
+      } catch (e) {}
+    };
+    ws.onopen = () => { renderLiquidity(); };
+    ws.onerror = () => { try { ws.close(); } catch (e) {} };
+    ws.onclose = () => { state.forceWs = null; setTimeout(startForceOrderWs, 5000); };
+  } catch (e) { /* stream é reforço: sem ele o painel mostra '—' */ }
+}
+function liqContext() {
+  const raw = state.liqRaw || {};
+  const cs = state.btiClean && state.btiClean.length > 120 ? state.btiClean.slice(0, -1) : state.candles;
+  return {
+    oi: wyckOiContext(raw.oiHist),
+    funding: wyckFundingContext(raw.fuHist),
+    ls: wyckLsContext(raw.lsHist),
+    cvd: wyckTakerCvd(cs, 100),
+    force: forceAgg15m(),
+    depth: depthImbalance(raw.depth),
+  };
+}
+// Fatos de liquidez observados (para a justificativa do plano) + leitura
+// explicitamente rotulada como inferência quando cruza com o Spring.
+function wyckLiqFacts() {
+  try {
+    const ctx = liqContext();
+    const facts = [];
+    if (ctx.oi) facts.push('OI atual ' + fmtNum0(ctx.oi.now) + ' BTC (' + (ctx.oi.change24hPct >= 0 ? '+' : '') + ctx.oi.change24hPct + '% em 24h) — observado.');
+    if (ctx.funding) facts.push('Funding ' + ctx.funding.last + '%/8h (percentil ' + ctx.funding.pctRank + ', ' + ctx.funding.streak + ' seguidos no mesmo sinal) — observado.');
+    if (ctx.cvd && ctx.cvd.buyShare != null) facts.push('Fluxo taker/CVD (100 barras de 1h): agressão compradora em ' + ctx.cvd.buyShare + '% — observado.');
+    if (ctx.force && ctx.force.n > 0) facts.push('Liquidações forçadas (15m): LONGs $' + fmtNum0(ctx.force.longLiqUsd) + ' · SHORTs $' + fmtNum0(ctx.force.shortLiqUsd) + ' — observado (stream público).');
+    const st = state.wyck && state.wyck.state;
+    if (st && st.spring && ctx.oi && ctx.oi.change24hPct != null && ctx.oi.change24hPct < 0) {
+      facts.push('Leitura (INFERÊNCIA, não fato): OI em queda durante a varredura é compatível com fechamento de posições e armadilha de liquidez — a confirmar pelo teste.');
+    }
+    return facts;
+  } catch (e) { return []; }
+}
+// Score 0-10 de contexto de liquidez p/ o confluence score (null = sem dados).
+function wyckLiqScore() {
+  try {
+    const ctx = liqContext();
+    const st = state.wyck && state.wyck.state;
+    const springSide = st && st.spring ? st.side : null;
+    let score = 5, has = false;
+    if (ctx.oi && ctx.oi.change24hPct != null) { has = true; if (ctx.oi.change24hPct < -2) score += springSide === 'ACC' ? 2 : 1; else if (ctx.oi.change24hPct > 4) score -= 1; }
+    if (ctx.funding) { has = true; const pr = ctx.funding.pctRank; if (springSide === 'ACC' && pr <= 25) score += 2; if (springSide === 'DIST' && pr >= 75) score += 2; if (pr >= 90 || pr <= 10) score += 1; }
+    if (ctx.cvd && ctx.cvd.buyShare != null) { has = true; if (springSide === 'ACC' && ctx.cvd.buyShare >= 54) score += 1; if (springSide === 'DIST' && ctx.cvd.buyShare <= 46) score += 1; }
+    return has ? Math.max(0, Math.min(10, score)) : null;
+  } catch (e) { return null; }
+}
+async function fetchLiquidity() {
+  try {
+    const [oiHist, fuHist, lsHist, depth] = await Promise.all([
+      fetchJsonTimeout('https://fapi.binance.com/futures/data/openInterestHist?symbol=BTCUSDT&period=1h&limit=500').catch(() => null),
+      fetchJsonTimeout('https://fapi.binance.com/fapi/v1/fundingRate?symbol=BTCUSDT&limit=100').catch(() => null),
+      fetchJsonTimeout('https://fapi.binance.com/futures/data/globalLongShortAccountRatio?symbol=BTCUSDT&period=1h&limit=72').catch(() => null),
+      fetchJsonTimeout('https://fapi.binance.com/fapi/v1/depth?symbol=BTCUSDT&limit=100').catch(() => null),
+    ]);
+    state.liqRaw = { oiHist, fuHist, lsHist, depth, ts: Date.now() };
+  } catch (e) { /* liquidez é reforço: o resto do terminal segue */ }
+  renderLiquidity();
+}
+function renderLiquidity() {
+  try {
+    const set = (id, txt) => { const el = $(id); if (el) el.textContent = txt; };
+    const ctx = liqContext();
+    set('liqOi', ctx.oi ? fmtNum0(ctx.oi.now) + ' BTC · 24h ' + (ctx.oi.change24hPct >= 0 ? '+' : '') + ctx.oi.change24hPct + '% · 7d ' + (ctx.oi.change7dPct >= 0 ? '+' : '') + ctx.oi.change7dPct + '%' : '—');
+    set('liqFunding', ctx.funding ? ctx.funding.last + '% · pct ' + ctx.funding.pctRank + ' · faixa ' + ctx.funding.min + '% … ' + ctx.funding.max + '%' : '—');
+    set('liqLs', ctx.ls ? ctx.ls.longPct + '% long · razão ' + ctx.ls.ratio : '—');
+    set('liqCvd', ctx.cvd ? 'Δ ' + (ctx.cvd.delta >= 0 ? '+' : '') + fmtNum0(ctx.cvd.delta) + ' BTC · comprador ' + ctx.cvd.buyShare + '%' : '—');
+    set('liqForce', ctx.force && ctx.force.n > 0 ? 'LONG $' + fmtNum0(ctx.force.longLiqUsd) + ' · SHORT $' + fmtNum0(ctx.force.shortLiqUsd) + ' (' + ctx.force.n + ' ev.)' : (state.forceWs ? 'stream conectado — sem liquidações em 15m' : '—'));
+    set('liqDepth', ctx.depth ? 'compras ' + ctx.depth.bidShare + '% × vendas ' + (100 - ctx.depth.bidShare).toFixed(1) + '%' : '—');
+  } catch (e) {}
+}
+const WYCK_SCAN_TFS = [['1m', 500], ['3m', 500], ['5m', 500], ['15m', 500], ['30m', 500], ['1h', 1000], ['2h', 500], ['4h', 500], ['6h', 500], ['8h', 500], ['12h', 500], ['1d', 500], ['3d', 300], ['1w', 300], ['1M', 200]];
+async function refreshMtfScan() {
+  if (state.mtfScanRunning) return;
+  state.mtfScanRunning = true;
+  try {
+    const series = {};
+    for (let bi = 0; bi < WYCK_SCAN_TFS.length; bi += 4) {
+      const batch = WYCK_SCAN_TFS.slice(bi, bi + 4);
+      await Promise.all(batch.map(async ([tf, lim]) => {
+        try {
+          let arr = null;
+          if (tf === '1h' && state.btiClean && state.btiClean.length > 120) arr = state.btiClean;
+          else arr = await fetchKlines('BTCUSDT', tf, lim);
+          const closed = arr.slice(0, -1); // decisões só sobre candles FECHADOS
+          series[tf] = closed.length >= 90 ? closed : arr;
+        } catch (e) { series[tf] = state.mtfSeries && state.mtfSeries[tf] ? state.mtfSeries[tf] : null; }
+      }));
+    }
+    state.mtfSeries = series;
+    state.mtfTs = Date.now();
+    state.mtfScan = wyckMtfScan(series, { hunter: state.wyckHunter, liquidityScore: wyckLiqScore() });
+  } catch (e) { /* radar nunca quebra o terminal */ }
+  state.mtfScanRunning = false;
+  renderRadar();
+}
+function scheduleMtfScan() { setTimeout(() => { refreshMtfScan(); }, 1200); }
+function renderRadar() {
+  try {
+    const body = $('wyRadarBody'); if (!body) return;
+    const set = (id, txt) => { const el = $(id); if (el) el.textContent = txt; };
+    const scan = state.mtfScan;
+    if (!scan) { set('wyPredominant', 'Escaneando os 15 timeframes…'); return; }
+    body.innerHTML = scan.rows.map(r => `<tr data-tf="${r.tf}" class="wy-radar-row ${r.springLife && r.springLife !== 'INVALIDADO' ? 'wy-radar-hot' : ''}"><td><b>${r.tf}</b></td><td>${r.cond}</td><td>${r.springLife || '—'}</td><td>${r.lastEvent || '—'}</td><td>${r.trend === 'ALTA' ? '▲' : r.trend === 'BAIXA' ? '▼' : '●'} ${r.trend}</td></tr>`).join('');
+    if (body.querySelectorAll) body.querySelectorAll('.wy-radar-row').forEach(tr => { tr.addEventListener('click', () => setTf(tr.dataset.tf)); });
+    set('wyPredominant', 'Estrutura predominante: ' + scan.predominant + (scan.alignedSpring ? ' · 🎯 spring em TF inferior dentro da estrutura maior' : '') + (scan.conflict ? ' · ⚠️ conflito entre o melhor Spring e o contexto maior' : ''));
+    const p = scan.score.parts;
+    set('wyScoreLine', 'Score de confluência ' + scan.score.total + '/100 (contexto ponderado — NÃO é probabilidade) · contexto ' + p.contexto + ' · spring ' + p.spring + ' · volume ' + p.volume + ' · liquidez ' + p.liquidez + ' · confirmação ' + p.confirmação + ' · alinhamento ' + p.alinhamento + ' · RR ' + p.rr);
+    set('wyScanNote', 'Scan ' + new Date(state.mtfTs || Date.now()).toLocaleTimeString('pt-BR', { hour12: false }) + ' · 15 TFs (klines públicos Binance, só candles fechados). Clique numa linha para abrir o TF no gráfico.');
+  } catch (e) {}
+}
+function wyckWebhookSend(payload) {
+  try {
+    const url = state.wyckWebhook || '';
+    if (!url) return;
+    fetch(url, { method: 'POST', mode: 'no-cors', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) }).catch(() => {});
+  } catch (e) {}
+}
+function wyckNotify(title, body, kind2) {
+  try { toast(title, body, kind2 === 'SHORT' ? 'short' : kind2 === 'LONG' ? 'long' : 'info'); } catch (e) {}
+  try { beep(); } catch (e) {}
+  try {
+    if (typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'granted') new Notification(title, { body });
+  } catch (e) {}
+  wyckWebhookSend({ app: 'WYCKOFF HUNTER AI', event: title, body, time: new Date().toISOString() });
+}
+// Alertas de transição do ciclo do Spring (dedup por range+estado, persistido).
+function wyckAlertCheck() {
+  const plan = state.wyckHunter;
+  if (!plan || !plan.state) return;
+  const st = plan.state;
+  const life = plan.spring ? plan.spring.life : (plan.springWatch ? 'POTENCIAL' : null);
+  if (!life) return;
+  let seen = state.wyckAlertSeen;
+  if (!seen) { try { seen = state.wyckAlertSeen = JSON.parse(localStorage.getItem('wyck_alerts_v1') || '{}'); } catch (e) { seen = state.wyckAlertSeen = {}; } }
+  const sig = st.id + '|' + life;
+  if (seen[sig]) return;
+  seen[sig] = Date.now();
+  try { localStorage.setItem('wyck_alerts_v1', JSON.stringify(seen)); } catch (e) {}
+  const dirTxt = st.side === 'ACC' ? 'LONG' : 'SHORT';
+  const nome = st.side === 'ACC' ? 'SPRING' : 'UPTHRUST';
+  if (life === 'POTENCIAL') wyckNotify('🧭 ' + nome + ' POTENCIAL — BTCUSDT 1h', 'Preço a ' + plan.springWatch.distAtr + '×ATR da borda de ' + plan.springWatch.edge.toLowerCase() + ' (' + (st.side === 'ACC' ? 'acumulação' : 'distribuição') + ', Fase ' + st.phase + '). Aproximação da zona — ainda NÃO é sinal.', dirTxt);
+  else if (life.indexOf('IDENTIFICADO') === 0) wyckNotify('🚨 ' + nome + ' DETECTADO — BTCUSDT 1h', 'Varredura com retorno à faixa (volume ' + (plan.spring ? plan.spring.volRel : '?') + '×). Status: aguardando teste — modalidade A preliminar, risco alto.', dirTxt);
+  else if (life.indexOf('COM FORÇA') >= 0) wyckNotify('🚀 ' + nome + ' CONFIRMADO COM FORÇA — possível ' + dirTxt, 'Teste bem-sucedido + SOS/SOW. Plano validado no painel Spring Hunter (modalidades B/C).', dirTxt);
+  else if (life.indexOf('CONFIRMADO') === 0) wyckNotify('✅ ' + nome + ' CONFIRMADO — possível ' + dirTxt, 'Teste bem-sucedido na zona varrida. Modalidade B validada no painel Spring Hunter.', dirTxt);
+  else if (life === 'INVALIDADO') wyckNotify('⚠️ ' + nome + ' INVALIDADO', 'A estrutura perdeu a condição de validade (undercut ou sem teste na janela).', 'info');
+}
+function renderHunter() {
+  try {
+    const set = (id, txt) => { const el = $(id); if (el) el.textContent = txt; };
+    const fmt$ = v => '$' + fmtP(v);
+    const plan = state.wyckHunter;
+    const stEl = $('wyHunterStatus'), lifeEl = $('wyLifeSteps'), modsEl = $('wyMods'), juEl = $('wyJustify'), szEl = $('wySizing');
+    if (!plan || !plan.state) {
+      if (stEl) { stEl.textContent = 'SEM SETUP OPERACIONAL'; stEl.className = 'wy-hunter-status wy-hs-none'; }
+      if (lifeEl) lifeEl.innerHTML = '';
+      if (modsEl) modsEl.innerHTML = '<div class="muted">Sem trading range Wyckoff ativo no 1h — o Spring Hunter segue vigiando: o estado POTENCIAL aparece na aproximação da borda do range.</div>';
+      if (juEl) juEl.innerHTML = '';
+      set('wyInvalidate', plan ? plan.invalidation : '');
+      set('wySizing', '');
+      return;
+    }
+    if (stEl) {
+      stEl.textContent = plan.status + ' · ' + (plan.dir || '') + ' · estrutura 1h';
+      stEl.className = 'wy-hunter-status ' + (plan.status.indexOf('VALIDADA') >= 0 ? 'wy-hs-valid' : plan.status.indexOf('FORMAÇÃO') >= 0 ? 'wy-hs-form' : plan.status.indexOf('POTENCIAL') >= 0 ? 'wy-hs-pot' : 'wy-hs-none');
+    }
+    const life = plan.spring ? plan.spring.life : (plan.springWatch ? 'POTENCIAL' : null);
+    const steps = ['POTENCIAL', 'IDENTIFICADO', 'CONFIRMADO', 'COM FORÇA'];
+    const idxOf = life == null ? -1 : life === 'INVALIDADO' ? -2 : life.indexOf('COM FORÇA') >= 0 ? 3 : life.indexOf('CONFIRMADO') === 0 ? 2 : life.indexOf('IDENTIFICADO') === 0 ? 1 : 0;
+    if (lifeEl) lifeEl.innerHTML = life === 'INVALIDADO'
+      ? '<span class="wy-life-step wy-life-invalid">✕ SPRING/UTAD INVALIDADO</span>'
+      : steps.map((s2, ix) => `<span class="wy-life-step ${ix <= idxOf ? 'done' : ''}">${ix + 1}. ${s2}</span>`).join('<span class="wy-life-arrow">→</span>') + (plan.quality != null ? '<span class="wy-quality">qualidade ' + plan.quality + '/100</span>' : '');
+    const modHtml = m => {
+      const lv = m.levels;
+      const cls = m.status.indexOf('VALIDADA') === 0 ? 'valid' : m.status.indexOf('PRELIMINAR') === 0 ? 'prelim' : 'idle';
+      const lvRows = lv ? `<div class="mono wy-mod-levels">
+        <div><span>Entrada</span><b class="${m.status === 'VALIDADA' ? 'bti-yellow' : ''}">${fmt$(lv.entry)}</b></div>
+        <div><span>Stop-loss</span><b class="bti-red">${fmt$(lv.stop)}</b></div>
+        <div><span>TP1</span><b class="bti-green">${fmt$(lv.tp1)} (R:R 1:${lv.rr1})</b></div>
+        <div><span>TP2</span><b class="bti-green">${fmt$(lv.tp2)} (R:R 1:${lv.rr2})</b></div>
+        <div><span>TP3 · projeção da causa</span><b class="bti-green">${fmt$(lv.tp3)} (R:R 1:${lv.rr3})</b></div></div>` : '';
+      return `<div class="wy-mod wy-mod-${cls}"><div class="wy-mod-head"><b>${m.label}</b><span class="wy-mod-status">${m.status}</span></div>${lvRows}<div class="muted">${m.note}</div></div>`;
+    };
+    if (modsEl) modsEl.innerHTML = ['A', 'B', 'C'].map(k => plan.modalities[k] ? modHtml(plan.modalities[k]) : '').join('');
+    if (juEl) juEl.innerHTML = (plan.justification || []).map(j => `<li>${j}</li>`).join('');
+    set('wyInvalidate', 'Invalidação: ' + plan.invalidation);
+    if (szEl) szEl.innerHTML = plan.sizing
+      ? 'Sizing sugerido (paper): risco $' + plan.sizing.riskUsd + ' · ' + plan.sizing.qty + ' BTC · nocional $' + plan.sizing.notional + ' · margem $' + plan.sizing.margin + ' a ' + plan.sizing.leverage + 'x' + (plan.sizing.warnings.length ? '<br>⚠️ ' + plan.sizing.warnings.join('<br>⚠️ ') : '')
+      : 'Sizing: calculado quando a modalidade B/C estiver VALIDADA (usa banca/risco dos campos abaixo).';
+  } catch (e) { /* Hunter nunca quebra o terminal */ }
 }
 function renderBTIHistory() {
   try {
@@ -1831,6 +2098,25 @@ if (typeof window !== 'undefined') window.addEventListener('DOMContentLoaded', (
       if (state.result) updateChart(state.result);
     });
   });
+  const wyScanBtn = $('wyScanBtn'); if (wyScanBtn) wyScanBtn.addEventListener('click', () => refreshMtfScan());
+  const liqBtn = $('liqRefreshBtn'); if (liqBtn) liqBtn.addEventListener('click', () => fetchLiquidity());
+  const whIn = $('wyWebhook');
+  if (whIn) { try { whIn.value = localStorage.getItem('wyck_webhook_v1') || ''; } catch (e) {} state.wyckWebhook = whIn.value || ''; }
+  const whSave = $('wyWebhookSave');
+  if (whSave) whSave.addEventListener('click', () => {
+    const v = (($('wyWebhook') || {}).value || '').trim();
+    state.wyckWebhook = v;
+    try { localStorage.setItem('wyck_webhook_v1', v); } catch (e) {}
+    toast('Webhook Wyckoff Hunter', v ? 'Alertas serão enviados para a sua ponte (Telegram/n8n/etc.).' : 'Webhook desligado.', 'ok');
+  });
+  const whTest = $('wyWebhookTest');
+  if (whTest) whTest.addEventListener('click', () => {
+    wyckWebhookSend({ app: 'WYCKOFF HUNTER AI', event: 'TESTE', body: 'Conexão do webhook Wyckoff Hunter AI.', time: new Date().toISOString() });
+    toast('Ping enviado', 'Se a sua ponte estiver ouvindo, o teste chegou (requisição no-cors: o navegador não lê a resposta).', 'info');
+  });
+  scheduleMtfScan();
+  fetchLiquidity();
+  startForceOrderWs();
   $('alertsBtn').addEventListener('click', async () => {
     state.alertsOn = !state.alertsOn;
     $('alertsBtn').classList.toggle('on', state.alertsOn);

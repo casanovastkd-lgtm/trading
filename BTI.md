@@ -444,3 +444,94 @@ Duas suítes novas, ambas verdes junto das 14 anteriores:
   com volume/spread — proxy documentado, não certeza.
 - Ranges que expiram (Fase B > 160 barras, range > 240, sem AR/ST dentro das janelas) são
   descartados silenciosamente: o método só opera causa confirmada.
+
+---
+
+## 13. WYCKOFF HUNTER AI (v26) — arquitetura dos três motores
+
+### 13.1 Arquitetura e contratos
+
+O sistema é dividido em três motores independentes que se comunicam apenas por dados
+(contratos estáveis em `engine.js`, todos causais sobre candles **fechados**):
+
+1. **WYCKOFF SCANNER** — `wyckMachine` (v25) + `wyckMtfScan`: roda a máquina de estados
+   em **15 timeframes** dos futuros Binance (1m…1M) e devolve o **RADAR WYCKOFF**
+   (condição por TF: acumulação/distribuição × fase, vida do Spring/UTAD, último evento,
+   tendência), a estrutura predominante (voto ponderado pelo tamanho do TF), o
+   alinhamento hierárquico (Spring em TF menor dentro de acumulação maior) e o
+   **Wyckoff Confluence Score** (0–100: contexto 25 + spring 25 + volume 15 +
+   liquidez 10 + confirmação 15 + alinhamento 5 + RR 5). O score é um **score de
+   contexto ponderado — não é probabilidade**.
+2. **SPRING HUNTER** — ciclo de vida completo de cada Spring/UTAD
+   (POTENCIAL → IDENTIFICADO → CONFIRMADO → COM FORÇA, ou INVALIDADO), com features
+   causais registradas (penetração em ×ATR, volume relativo, tipo 1/2/3, barras até o
+   retorno/teste). O estado POTENCIAL é apenas aproximação da borda (≤0,75×ATR) em
+   fase B/C — **não é sinal**. O módulo inverso (UPTHRUST HUNTER) é o mesmo motor no
+   espelho de distribuição.
+3. **TRADE INTELLIGENCE** — `wyckHunterPlan` transforma o padrão em plano por
+   modalidade: **A** antecipada (fechamento do retorno; PRELIMINAR, risco alto,
+   tracejada no gráfico — nunca linha amarela), **B** confirmada (teste bem-sucedido)
+   e **C** conservadora (LPS/LPSY após SOS/SOW). Níveis: stop na invalidação
+   estrutural (+0,25×ATR, risco mínimo 0,75×ATR), TP1 = 1ª barreira (zona S/R v2 ou
+   borda oposta), TP2 = 2/3 do movimento medido, TP3 = projeção completa da causa.
+   Sizing por risco (`wyckSizePosition`: quantidade, nocional, margem pela
+   alavancagem, alertas de stop distante/margem). Sem critérios → **SEM SETUP
+   OPERACIONAL**, explicitamente.
+
+Backtest do Hunter: `wyckCompare` agora compara **A × C × D × CD** por modalidade
+(custos de 0,14%), e `wyckSpringCalibration` calibra Springs históricos por bucket
+(tipo × penetração × volume) com split temporal **70% treino × 30% teste fora da
+amostra** — a "confiança" exibida é a taxa observada no passado carregado, com o n
+sempre visível. Nenhum número é afirmado sem o histórico real no navegador.
+
+### 13.2 Fontes de dados (públicas, sem chave)
+
+| Dado | Fonte | Natureza |
+|---|---|---|
+| Klines 15 TFs (+ fluxo taker p/ CVD) | `GET /fapi/v1/klines` | observado |
+| Open Interest (histórico 1h) | `GET /futures/data/openInterestHist` | observado |
+| Funding rate (histórico) | `GET /fapi/v1/fundingRate` | observado |
+| Long/Short ratio (contas) | `GET /futures/data/globalLongShortAccountRatio` | observado |
+| Liquidações forçadas | stream público `!forceOrder@arr` (janela móvel 15m) | observado |
+| Livro de ordens (±0,5%) | `GET /fapi/v1/depth` (snapshot) | observado |
+
+O CVD é o **proxy taker agregado das velas** (Δ = 2×takerBuy − volume), não o tick a
+tick de `aggTrades`. Toda leitura sobre "instituições absorvendo" aparece rotulada
+como **inferência**; fatos observados (OI caindo, funding extremo, fluxo agressor)
+são exibidos como fatos. Em degradação de rede, cada célula vira `—` sem travar o
+terminal.
+
+### 13.3 Alertas
+
+Transições do ciclo do Spring disparam toast + notificação do navegador + som e,
+opcionalmente, **POST para o webhook configurado pelo usuário** (sua ponte para
+Telegram/n8n/etc. — o app não finge enviar Telegram sem uma ponte real). Dedup
+persistido em `localStorage` por range+estado: o mesmo evento nunca alerta duas
+vezes. Sem webhook configurado, os alertas ficam só na interface (honestidade de
+escopo, não limitação oculta).
+
+### 13.4 O que foi deliberadamente NÃO construído (e por quê)
+
+- **Execução de ordens / chaves**: proibido por desenho — paper trading apenas;
+  arquitetura preparada (planos/sizing desacoplados da máquina).
+- **"IA generativa decidindo"**: rejeitada pelo próprio brief §6/§15. As decisões são
+  regras matemáticas auditáveis; o aprendizado é a calibração causal por buckets
+  com validação fora da amostra (sem vazamento temporal, sem overfitting disfarçado).
+- **Telegram/e-mail nativos e push**: exigem servidor — substituídos pelo webhook
+  configurável + Notification API do navegador.
+- **Heatmap de liquidez histórico e CVD tick-a-tick**: exigem ingestão contínua de
+  `aggTrades`/book ticker — fora do escopo estático/front-end; o snapshot de book e
+  o CVD taker cobrem a leitura de desequilíbrio sem fingir histórico.
+
+### 13.5 Evidências executadas
+
+Duas suítes novas verdes junto das 15 anteriores (17 arquivos no total):
+
+- `tests/test_hunter.js` (28 verificações): modalidade A isolada, ciclo de vida
+  (confirmado/com força/invalidado por undercut), plano com TP1<2<3 e sizing com
+  alerta de stop distante, scan MTF (predominância, alinhamento, score = soma das
+  partes), calibração causal e helpers puros de liquidez.
+- `tests/test_hunter_app.js` (19 verificações): simulação de navegador com clique
+  real no scan (15 linhas do radar), painel Hunter (stepper, modalidades, TPs),
+  degradação graciosa da liquidez sem rede, webhook persistido/testado e regressão
+  dos modos v25.
