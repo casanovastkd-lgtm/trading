@@ -91,11 +91,34 @@ function atrSMA(candles, period = 14) {
 
 // Indicadores mínimos do motor Wyckoff: ATR(14) por SMA dos TR + EMA20.
 // Mesma matemática usada pelo motor desde a v25, sem RSI/BB/MACD.
+// RSI(14) de Wilder — causal (usa somente candles <= i). Base das divergências.
+function wyckRsi(candles, period) {
+  const p = period || 14;
+  const out = new Array(candles.length).fill(null);
+  if (!candles || candles.length <= p) return out;
+  let gain = 0, loss = 0;
+  for (let i = 1; i <= p; i++) {
+    const d = candles[i].close - candles[i - 1].close;
+    if (d > 0) gain += d; else loss -= d;
+  }
+  gain /= p; loss /= p;
+  out[p] = loss === 0 ? 100 : 100 - 100 / (1 + gain / loss);
+  for (let i = p + 1; i < candles.length; i++) {
+    const d = candles[i].close - candles[i - 1].close;
+    const g = d > 0 ? d : 0, l = d < 0 ? -d : 0;
+    gain = (gain * (p - 1) + g) / p;
+    loss = (loss * (p - 1) + l) / p;
+    out[i] = loss === 0 ? 100 : 100 - 100 / (1 + gain / loss);
+  }
+  return out;
+}
+
 function wyckIndicators(candles) {
   const closes = candles.map(c => c.close);
   return {
     atr: atrSMA(candles, 14),
     ema20: ema(closes, 20),
+    rsi: wyckRsi(candles, 14),
   };
 }
 
@@ -474,6 +497,17 @@ function wyckMachine(candles, opts) {
       trigged: st.trigged,
     };
   }
+  // Divergências RSI causais (pivôs confirmados) como confluência do Spring:
+  // só contam se conhecidas até o teste (ou o retorno, se não testado).
+  try {
+    const divsAll = wyckRsiDivergences(candles);
+    springs.forEach(rec => {
+      const upTo = rec.testedIdx != null ? rec.testedIdx : rec.confirmIdx;
+      const d = latestDivergence(divsAll, rec.side === 'ACC' ? 'LONG' : 'SHORT', rec.confirmIdx - 25, upTo);
+      rec.rsiDiv = d ? d.kind : null;
+      rec.rsiDivIdx = d ? d.knownAtIdx : null;
+    });
+  } catch (e) {}
   return { setups, state: fin, springs };
 }
 function wyckOutcome(candles, setup) {
@@ -574,6 +608,8 @@ function wyckSpringQuality(rec) {
   if (rec.closeBackBars === 0) s += 6;
   if (rec.testedIdx != null) s += 12;
   if (rec.strengthIdx != null) s += 8;
+  if (rec.rsiDiv && rec.rsiDiv.indexOf('REGULAR') === 0) s += 10;
+  else if (rec.rsiDiv && rec.rsiDiv.indexOf('OCULTA') === 0) s += 5;
   return Math.max(0, Math.min(100, Math.round(s)));
 }
 function wyckSpringBucketKey(rec) {
@@ -652,6 +688,7 @@ function wyckHunterPlan(candles, opts) {
       '; volume relativo ' + rec.volRel + '× (tipo ' + rec.type + ').');
     if (rec.testedIdx != null) plan.justification.push('Teste bem-sucedido ' + (rec.testedIdx - rec.confirmIdx) + ' barra(s) após o retorno, sem nova penetração profunda e com volume menor.');
     if (rec.strengthIdx != null) plan.justification.push('SOS/SOW confirmado após o evento — a demanda/oferta assumiu a estrutura.');
+    if (rec.rsiDiv) plan.justification.push('Divergência RSI ' + rec.rsiDiv.toLowerCase().replace('_', ' ') + ' em pivôs confirmados até o teste — confluência causal, não gatilho isolado.');
   } else if (st.springWatch) {
     plan.justification.push('Preço a ' + st.springWatch.distAtr + '×ATR da borda de ' + st.springWatch.edge.toLowerCase() + ' — zona de possível Spring/UTAD em formação (ainda não é sinal).');
   }
@@ -717,6 +754,10 @@ function wyckHunterPlan(candles, opts) {
   if (primary && primary.levels && o.balance != null) {
     plan.sizing = wyckSizePosition(o.balance, o.riskPct, primary.levels.entry, primary.levels.stop, o.leverage);
     plan.modalities.primary = primary.label;
+  }
+  if (primary && primary.levels) {
+    const raNow = Math.abs(primary.levels.entry - primary.levels.stop) / atrAt(candles.length - 1);
+    if (raNow > 3) plan.justification.push('⚠️ Risco da modalidade principal acima de 3×ATR (' + raNow.toFixed(1) + '×ATR) — filtro de risco: trate como não operacional ou reduza a exposição.');
   }
   if (o.calibration && rec && o.calibration.train) {
     const k = wyckSpringBucketKey(rec);
@@ -889,6 +930,7 @@ function wyckLooseSprings(candles, opts) {
   if (!candles || n < 90) return ops;
   const ind = wyckIndicators(candles);
   const volRelAt = i => { const va = wyckVolAvg(candles, i, 20); return va > 0 ? (candles[i].volume || 0) / va : 0; };
+  const divsAll = wyckRsiDivergences(candles);
   const pivots = [];
   for (let p = o.pivotL; p < n - o.pivotL; p++) {
     let isLo = true, isHi = true;
@@ -956,6 +998,8 @@ function wyckLooseSprings(candles, opts) {
         rr1: +(Math.abs(tp1 - entry0) / risk).toFixed(2), rr2: +(Math.abs(tp2 - entry0) / risk).toFixed(2), rr3: +(Math.abs(tp3 - entry0) / risk).toFixed(2),
         status: oc.status, r: oc.exitPrice != null ? wyckTradeR(setup, oc.exitPrice, o.feePct) : null,
         maeR: oc.maeR, mfeR: oc.mfeR, exitIdx: oc.exitIdx, life: oc.status === 'INVALIDADO' ? 'INVALIDADO' : 'CONFIRMADO',
+        rsiDiv: (latestDivergence(divsAll, dir, confIdx - 25, confIdx) || {}).kind || null,
+        riskAtr: +(risk / atr).toFixed(2), riskBlocked: (risk / atr) > 3,
       });
       break; // um spring por pivô
     }
@@ -997,11 +1041,169 @@ function wyckSpringOps(candles, opts) {
       entry: lv.entry, stop: lv.stop, tp1: lv.tp1, tp2: lv.tp2, tp3: lv.tp3, rr1: lv.rr1, rr2: lv.rr2, rr3: lv.rr3,
       status: oc.status, r: oc.exitPrice != null ? wyckTradeR(setup, oc.exitPrice, o.feePct) : null,
       maeR: oc.maeR, mfeR: oc.mfeR, exitIdx: oc.exitIdx, life: wyckSpringLife(rec),
+      rsiDiv: rec.rsiDiv || null,
+      riskAtr: +(Math.abs(lv.entry - lv.stop) / atrAt(entryIdx)).toFixed(2), riskBlocked: (Math.abs(lv.entry - lv.stop) / atrAt(entryIdx)) > 3,
     });
   });
   out.ops = out.ops.concat(wyckLooseSprings(candles, o));
+  // Canal adaptativo (V5.1): varreduras contra a regressão de 48 barras, com
+  // limites congelados da barra anterior. Dedup: mesmo lado e confirmação em
+  // ±2 barras de op existente (range/avulso) — a existente tem prioridade.
+  wyckChannelSprings(candles, o).forEach(op => {
+    const dup = out.ops.some(x => x.dir === op.dir && Math.abs((x.confirmIdx != null ? x.confirmIdx : x.entryIdx) - op.confirmIdx) <= 2);
+    if (!dup) out.ops.push(op);
+  });
   out.ops.sort((x, y) => x.time - y.time);
   return out;
+}
+
+
+// ---------------------------------------------------------------------------
+// WYCKOFF HUNTER PRO (V5.1) — divergências RSI causais + canal adaptativo.
+// Divergências usam pivôs L=5/R=5 CONFIRMADOS (conhecidos em pivô+5): nunca
+// olham o futuro. São confluência — não gatilho isolado nem autorização.
+// ---------------------------------------------------------------------------
+function wyckRsiDivergences(candles, opts) {
+  const o = Object.assign({ period: 14, left: 5, right: 5 }, opts || {});
+  const out = [];
+  if (!candles || candles.length < 60) return out;
+  const rsiArr = wyckRsi(candles, o.period);
+  const lows = [], highs = [];
+  for (let p = o.left; p < candles.length - o.right; p++) {
+    if (rsiArr[p] == null) continue;
+    let isLo = true, isHi = true;
+    for (let j = p - o.left; j <= p + o.right && (isLo || isHi); j++) {
+      if (candles[j].low < candles[p].low) isLo = false;
+      if (candles[j].high > candles[p].high) isHi = false;
+    }
+    if (isLo) lows.push({ idx: p, price: candles[p].low, rsi: rsiArr[p] });
+    else if (isHi) highs.push({ idx: p, price: candles[p].high, rsi: rsiArr[p] });
+  }
+  const emit = (kind, dir, a, b) => out.push({
+    kind, dir, pivotIdx: b.idx, prevIdx: a.idx, knownAtIdx: b.idx + o.right,
+    knownAtTime: candles[b.idx + o.right].time,
+  });
+  for (let i = 1; i < lows.length; i++) {
+    const a = lows[i - 1], b = lows[i];
+    if (b.price < a.price && b.rsi > a.rsi) emit('REGULAR_ALTA', 'LONG', a, b);
+    else if (b.price > a.price && b.rsi < a.rsi) emit('OCULTA_ALTA', 'LONG', a, b);
+  }
+  for (let i = 1; i < highs.length; i++) {
+    const a = highs[i - 1], b = highs[i];
+    if (b.price > a.price && b.rsi < a.rsi) emit('REGULAR_BAIXA', 'SHORT', a, b);
+    else if (b.price < a.price && b.rsi > a.rsi) emit('OCULTA_BAIXA', 'SHORT', a, b);
+  }
+  return out.sort((x, y) => x.knownAtIdx - y.knownAtIdx);
+}
+function latestDivergence(divs, dir, fromIdx, toIdx) {
+  let best = null;
+  (divs || []).forEach(d => {
+    if (d.dir === dir && d.knownAtIdx >= fromIdx && d.knownAtIdx <= toIdx) best = d;
+  });
+  return best;
+}
+// Canal adaptativo por regressão linear (V5.1): janela causal de `len` barras
+// ANTERIORES a idx — a barra avaliada nunca define o próprio limite. Limites =
+// reta ajustada no fim da janela ± desvio dos resíduos, com meia-largura
+// mínima de 0,75×ATR (atrArr opcional: usa ATR[idx-1] como referência).
+function wyckAdaptiveChannel(candles, idx, len, atrArr) {
+  const W = len || 48;
+  if (!candles || idx < W || idx > candles.length) return null;
+  const fit = vals => {
+    const n = vals.length;
+    let sx = 0, sy = 0, sxx = 0, sxy = 0;
+    for (let j = 0; j < n; j++) { sx += j; sy += vals[j]; sxx += j * j; sxy += j * vals[j]; }
+    const den = n * sxx - sx * sx;
+    const b = den ? (n * sxy - sx * sy) / den : 0;
+    const a = (sy - b * sx) / n;
+    let ss = 0;
+    for (let j = 0; j < n; j++) { const r = vals[j] - (a + b * j); ss += r * r; }
+    return { end: a + b * (n - 1), sd: Math.sqrt(ss / n) };
+  };
+  const hi = [], lo = [];
+  for (let j = idx - W; j < idx; j++) { hi.push(candles[j].high); lo.push(candles[j].low); }
+  const fh = fit(hi), fl = fit(lo);
+  let upper = fh.end + fh.sd, lower = fl.end - fl.sd;
+  const atrRef = atrArr && atrArr[idx - 1] > 0 ? atrArr[idx - 1] : null;
+  if (atrRef) {
+    const mid = (upper + lower) / 2, half = (upper - lower) / 2, minHalf = 0.75 * atrRef;
+    if (half < minHalf) { upper = mid + minHalf; lower = mid - minHalf; }
+  }
+  return { idx, upper: +upper.toFixed(2), lower: +lower.toFixed(2), upperFit: +fh.end.toFixed(2), lowerFit: +fl.end.toFixed(2) };
+}
+// Springs/UTADs contra o canal adaptativo: varredura além do limite congelado
+// (janela anterior), penetração entre 0,35×ATR e 1×ATR, fechamento de volta em
+// até 3 barras. Stop além da extrema (buffer 0,25×ATR, piso 0,75×ATR); alvos
+// pela altura do canal (fallback 2R). Uma op por evento e lado (cooldown 10).
+function wyckChannelSprings(candles, opts) {
+  const o = Object.assign({ len: 48, maxPenAtr: 1.0, minPenAtr: 0.35, closeBackBars: 3, feePct: 0.14 }, opts || {});
+  const ops = [];
+  const n = candles ? candles.length : 0;
+  if (!candles || n < 90) return ops;
+  const ind = wyckIndicators(candles);
+  const divsAll = wyckRsiDivergences(candles);
+  const volRelAt = i => { const va = wyckVolAvg(candles, i, 20); return va > 0 ? (candles[i].volume || 0) / va : 0; };
+  const lastConf = { LONG: -99, SHORT: -99 };
+  for (let i = o.len; i < n; i++) {
+    const atr = ind.atr[i] || 0;
+    if (!(atr > 0)) continue;
+    const ch = wyckAdaptiveChannel(candles, i, o.len, ind.atr);
+    if (!ch) continue;
+    ['LONG', 'SHORT'].forEach(dir => {
+      if (i - lastConf[dir] < 10) return;
+      const sign = dir === 'LONG' ? 1 : -1;
+      const limit = dir === 'LONG' ? ch.lower : ch.upper;
+      const c = candles[i];
+      const pen = dir === 'LONG' ? limit - c.low : c.high - limit;
+      if (!(pen > o.minPenAtr * atr && pen <= o.maxPenAtr * atr)) return;
+      let confIdx = -1;
+      for (let j = i; j <= Math.min(n - 1, i + o.closeBackBars); j++) {
+        const back = dir === 'LONG' ? candles[j].close >= limit : candles[j].close <= limit;
+        if (back) { confIdx = j; break; }
+        const deeper = dir === 'LONG' ? candles[j].low < limit - o.maxPenAtr * atr : candles[j].high > limit + o.maxPenAtr * atr;
+        if (deeper) break;
+      }
+      if (confIdx < 0) return;
+      const extreme = dir === 'LONG'
+        ? Math.min.apply(null, candles.slice(i, confIdx + 1).map(k => k.low))
+        : Math.max.apply(null, candles.slice(i, confIdx + 1).map(k => k.high));
+      const vr = Math.max.apply(null, candles.slice(i, confIdx + 1).map((k2, ix) => volRelAt(i + ix)));
+      const penAtr = Math.abs(limit - extreme) / atr;
+      const entry0 = candles[confIdx].close;
+      let stop0 = dir === 'LONG' ? extreme - 0.25 * atr : extreme + 0.25 * atr;
+      const mr = 0.75 * atr;
+      if (Math.abs(entry0 - stop0) < mr) stop0 = entry0 - sign * mr;
+      const risk = Math.abs(entry0 - stop0) || 1;
+      const height = Math.abs(ch.upper - ch.lower);
+      let tp3 = dir === 'LONG' ? entry0 + height : entry0 - height;
+      if (!(Math.abs(tp3 - entry0) / risk >= 1.5)) tp3 = entry0 + sign * 2 * risk;
+      let tp1 = dir === 'LONG' ? ch.upper : ch.lower;
+      if (dir === 'LONG' ? (tp1 <= entry0 || tp1 >= tp3) : (tp1 >= entry0 || tp1 <= tp3)) tp1 = entry0 + sign * 0.38 * Math.abs(tp3 - entry0);
+      let tp2 = entry0 + sign * 0.66 * Math.abs(tp3 - entry0);
+      if (dir === 'LONG' ? tp2 <= tp1 : tp2 >= tp1) tp2 = (tp1 + tp3) / 2;
+      const setup = {
+        dir, kind: dir === 'LONG' ? 'SPRING_CANAL' : 'UTAD_CANAL',
+        entry: +entry0.toFixed(2), stop: +stop0.toFixed(2), target: +tp3.toFixed(2),
+        fillIdx: confIdx, confirmIdx: confIdx, time: candles[confIdx].time,
+      };
+      const oc = wyckOutcome(candles, setup);
+      lastConf[dir] = i;
+      ops.push({
+        kind: setup.kind, springKind: dir === 'LONG' ? 'SPRING' : 'UTAD', dir,
+        structure: 'CANAL', subtype: wyckSpringSubtype(penAtr, vr), modality: 'B',
+        confirmIdx: confIdx, confirmTime: candles[confIdx].time, entryIdx: confIdx,
+        time: setup.time, extreme: +extreme.toFixed(2), penAtr: +penAtr.toFixed(3), volRel: +vr.toFixed(2),
+        canalLimite: +limit.toFixed(2),
+        entry: setup.entry, stop: setup.stop, tp1: +tp1.toFixed(2), tp2: +tp2.toFixed(2), tp3: +tp3.toFixed(2),
+        rr1: +(Math.abs(tp1 - entry0) / risk).toFixed(2), rr2: +(Math.abs(tp2 - entry0) / risk).toFixed(2), rr3: +(Math.abs(tp3 - entry0) / risk).toFixed(2),
+        status: oc.status, r: oc.exitPrice != null ? wyckTradeR(setup, oc.exitPrice, o.feePct) : null,
+        maeR: oc.maeR, mfeR: oc.mfeR, exitIdx: oc.exitIdx, life: oc.status === 'INVALIDADO' ? 'INVALIDADO' : 'CONFIRMADO',
+        rsiDiv: (latestDivergence(divsAll, dir, confIdx - 25, confIdx) || {}).kind || null,
+        riskAtr: +(risk / atr).toFixed(2), riskBlocked: (risk / atr) > 3,
+      });
+    });
+  }
+  return ops.sort((x, y) => x.time - y.time);
 }
 
 if (typeof module !== 'undefined' && module.exports) {
@@ -1010,6 +1212,6 @@ if (typeof module !== 'undefined' && module.exports) {
     wyckRegime, wyckTradeR, wyckMetrics,
     WYCK_CFG, wyckMachine, wyckBacktest, wyckCompare, wyckNarrative, wyckClimaxAt,
     WYCK_TF_MIN, wyckSpringLife, wyckSpringQuality, wyckSpringBucketKey, wyckSizePosition, wyckLevels, wyckHunterPlan, wyckMtfScan, wyckSpringCalibration, wyckTakerCvd, wyckOiContext, wyckFundingContext, wyckLsContext,
-    wyckSpringSubtype, wyckLooseSprings, wyckSpringOps,
+    wyckSpringSubtype, wyckLooseSprings, wyckSpringOps, wyckRsi, wyckRsiDivergences, wyckAdaptiveChannel, wyckChannelSprings,
   };
 }

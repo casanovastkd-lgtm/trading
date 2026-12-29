@@ -13,7 +13,7 @@ const PREF_KEY = 'wyck_prefs_v1';
 
 const state = {
   symbol: 'BTCUSDT', tf: '1h', limit: 300,
-  overlays: { wyck: true, springs: true, ema20: true },
+  overlays: { wyck: true, springs: true, ema20: true, channel: false },
   wyckMode: 'CD', wyck: null, wyckHunter: null, wyckCompare: null, wyckAlertSeen: {}, wyckWebhook: '', wyckLeverage: 5,
   chartSprings: null,
   mtfScan: null, mtfScanRunning: false, mtfSeries: null, mtfTs: 0,
@@ -254,6 +254,16 @@ function updateChart() {
         addLine(sprAct.tp3, '#0ecb81', 'TP3 $' + fmtP(sprAct.tp3), LS.Solid);
       }
       addLine(sprAct.extreme, 'rgba(246,70,93,0.6)', 'EXTREMO $' + fmtP(sprAct.extreme), LS.Dashed, false);
+    }
+  }
+
+  // CANAL ADAPTATIVO (V5.1): limites da regressão das 48 barras anteriores
+  // (a barra atual nunca define o próprio limite). Desligado por padrão.
+  if (state.overlays.channel) {
+    const chNow = wyckAdaptiveChannel(c, c.length - 1, 48, atrSMA(c, 14));
+    if (chNow) {
+      addLine(chNow.upper, 'rgba(77,179,255,0.75)', 'CANAL SUP $' + fmtP(chNow.upper), LS.Dashed, false);
+      addLine(chNow.lower, 'rgba(77,179,255,0.75)', 'CANAL INF $' + fmtP(chNow.lower), LS.Dashed, false);
     }
   }
 
@@ -585,7 +595,7 @@ function renderSpringFeed() {
     el.innerHTML = list.map(op => `<div class="wy-op-row" data-tf="${op.tf}" data-time="${op.confirmTime || op.time}">
       <span class="wy-op-tf">${op.tf}</span>
       <b>${op.springKind}${op.subtype && op.subtype !== 'CLÁSSICO' ? ' · ' + op.subtype : ''}</b>
-      <span class="wy-op-struct">${op.structure}${op.modality === 'A' ? ' · A-prelim' : ''}</span>
+      <span class="wy-op-struct">${op.structure}${op.modality === 'A' ? ' · A-prelim' : ''}${op.riskBlocked ? ' · ⚠️ risco >3×ATR' : ''}${op.rsiDiv ? ' · RSI ' + op.rsiDiv.toLowerCase().replace('_', ' ') : ''}</span>
       <span class="wy-op-status ${stCls(op.status)}">${op.status}${op.r != null ? ' (' + (op.r >= 0 ? '+' : '') + Number(op.r).toFixed(2) + 'R)' : ''}</span>
       <span class="mono wy-op-levels">$${fmtP(op.entry)} → TP3 $${fmtP(op.tp3)} · R:R 1:${op.rr3}</span>
     </div>`).join('');
@@ -849,7 +859,7 @@ if (typeof window !== 'undefined') window.addEventListener('DOMContentLoaded', (
 
   if (prefs.balance != null) $('balance').value = prefs.balance;
   if (prefs.riskPct != null) $('riskPct').value = prefs.riskPct;
-  const ovMap = { ovWyck: 'wyck', ovSprings: 'springs', ovEMA20: 'ema20' };
+  const ovMap = { ovWyck: 'wyck', ovSprings: 'springs', ovEMA20: 'ema20', ovChannel: 'channel' };
   Object.entries(ovMap).forEach(([id, key]) => { $(id).checked = !!state.overlays[key]; });
   syncTfButtons();
 
