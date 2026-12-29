@@ -99,6 +99,16 @@ const A = require(require('path').join(__dirname, '..', 'app.js'));
   const rsDist = { side: 'DIST', top: 110, bot: 100 };
   const w2 = A.springWatchNow({ low: 109, high: 111, close: 109.5 }, rsDist);
   check('vigia: UTAD intra-candle espelhado', !!w2 && w2.kind === 'UTAD');
+  // Vigilância V6.2: níveis provisórios, teste e força na vela aberta
+  const provT = { high: 110, low: 100 };
+  check('vigia v33: varredura no fundo provisório -> EM FORMAÇÃO rotulada', !!A.provWatchNow({ low: 99, high: 101, close: 100.5 }, provT));
+  check('vigia v33: dentro dos níveis provisórios -> null', !A.provWatchNow({ low: 100.5, high: 101, close: 100.8 }, provT));
+  const testCtx = { side: 'ACC', top: 110, bot: 100, extreme: 98, volRelSpring: 1.4, volRelNow: 0.8, atr: 2 };
+  check('vigia v33: teste segurando a borda com volume menor -> TESTE EM FORMAÇÃO', !!A.springTestWatchNow({ low: 99.5, high: 103, close: 102 }, testCtx));
+  check('vigia v33: teste com volume maior que o do evento -> null', !A.springTestWatchNow({ low: 99.5, high: 103, close: 102 }, Object.assign({}, testCtx, { volRelNow: 1.9 })));
+  const strCtx = { side: 'ACC', top: 110, bot: 100, atr: 2, volRelNow: 1.8 };
+  check('vigia v33: rompimento do topo com volume/spread -> SOS EM FORMAÇÃO', !!A.strengthWatchNow({ low: 109, high: 113, close: 112 }, strCtx));
+  check('vigia v33: rompimento sem volume -> null', !A.strengthWatchNow({ low: 109, high: 113, close: 112 }, Object.assign({}, strCtx, { volRelNow: 0.7 })));
   // Feed ao vivo apos o scan
   const scanBtn = els.get('wyScanBtn');
   if (scanBtn && scanBtn._h && scanBtn._h.click) {
@@ -114,6 +124,8 @@ const A = require(require('path').join(__dirname, '..', 'app.js'));
   check('feed v32: linha de operação em foco presente', feed.includes('wy-op-focus'));
   const statsTxt = els.get('wyOpsStats') ? els.get('wyOpsStats').textContent : '';
   check('placar v32: contagem de ativas <= 1', !/([2-9]\d*) ativa/.test(statsTxt));
+  const hasClosedOps = A.state.chartSprings && A.state.chartSprings.ops.some(o => o.status === 'LUCRO' || o.status === 'PREJUIZO');
+  check('placar v33: performance (exp/PF/DDmáx) quando há ops fechadas', !hasClosedOps || (statsTxt.includes('PF') && statsTxt.includes('DDmáx')));
   console.log(failures === 0 ? '\nSPRING OPS UI: TODOS PASSARAM' : '\nFALHAS: ' + failures);
   process.exit(failures ? 1 : 0);
 })().catch(e => { console.error('ERRO SIMULAÇÃO SPRING OPS:', e); process.exit(1); });

@@ -290,12 +290,13 @@ function updateChart() {
     const takenSpr = new Set(markers.map(m => m.time));
     const chartTimes3 = new Set(c.map(k => t(k)));
     state.chartSprings.ops.slice(-40).forEach(op => {
-      if (op.status === 'NAO_ASSUMIDA') return; // nunca foi posição (v32): só jornal, não marca o gráfico
+      if (op.status === 'NAO_ASSUMIDA' && !(op.blockReason && op.blockReason.indexOf('risco') === 0)) return; // jornal; só a recusa de risco marca × (V6.2)
       const mt = Math.round((op.confirmTime || op.time) / 1000);
       if (!chartTimes3.has(mt) || takenSpr.has(mt)) return;
       takenSpr.add(mt);
-      const col = op.status === 'LUCRO' ? 'rgba(14,203,129,0.95)' : (op.status === 'ATIVO' ? '#F0B90B' : op.status === 'EXPIRADA' ? 'rgba(148,163,184,0.9)' : 'rgba(246,70,93,0.85)');
-      const lbl = op.springKind + (op.subtype === 'SHAKEOUT' ? ' OUT' : op.subtype === 'WICK' ? ' WICK' : '');
+      const rejected = op.status === 'NAO_ASSUMIDA';
+      const col = rejected ? 'rgba(148,163,184,0.95)' : op.status === 'LUCRO' ? 'rgba(14,203,129,0.95)' : (op.status === 'ATIVO' ? '#F0B90B' : op.status === 'EXPIRADA' ? 'rgba(148,163,184,0.9)' : 'rgba(246,70,93,0.85)');
+      const lbl = rejected ? '×' : op.springKind + (op.subtype === 'SHAKEOUT' ? ' OUT' : op.subtype === 'WICK' ? ' WICK' : '');
       markers.push({ time: mt, position: op.dir === 'LONG' ? 'belowBar' : 'aboveBar', color: col, shape: 'circle', text: lbl });
     });
   }
@@ -317,8 +318,9 @@ function renderWyckoff() {
     if (!stW) {
       if (sideEl) { sideEl.textContent = '—'; sideEl.className = 'wy-badge wy-side'; }
       if (phEl) { phEl.textContent = 'SEM RANGE'; phEl.className = 'wy-badge wy-phase-a'; }
-      set('wyNarrative', w ? 'Nenhum trading range Wyckoff ativo no histórico recente — aguardando clímax (SC/BC) com spread largo e volume extremo após uma pernada. Sem causa construída, não há efeito para operar.' : 'Aguardando histórico do TF em tela…');
-      set('wyTop', '—'); set('wyBot', '—'); set('wyHeight', '—'); set('wyBars', '—'); set('wySpring', '—'); set('wyLastEv', '—');
+      const provW = (state.candles && state.candles.length > 1) ? wyckProvisionalLevels(state.candles.slice(0, -1)) : null;
+      set('wyNarrative', w ? 'Nenhum trading range Wyckoff ativo no histórico recente — aguardando clímax (SC/BC) com spread largo e volume extremo após uma pernada. Sem causa construída, não há efeito para operar.' + (provW ? ' Referência provisória (' + provW.source + ', sem faixa validada): topo ~$' + fmtP(provW.high) + ' · fundo ~$' + fmtP(provW.low) + ' (largura ' + provW.widthAtr + '×ATR) — só vigia de aproximação.' : '') : 'Aguardando histórico do TF em tela…');
+      set('wyTop', provW ? '~$' + fmtP(provW.high) : '—'); set('wyBot', provW ? '~$' + fmtP(provW.low) : '—'); set('wyHeight', provW ? provW.widthAtr + '×ATR (prov.)' : '—'); set('wyBars', '—'); set('wySpring', '—'); set('wyLastEv', '—');
       set('wyEvents', '—');
       set('wyKind', '—'); set('wyEntry', '—'); set('wyStop', '—'); set('wyTarget', '—'); set('wyRR', '—');
       set('wyStatus', w ? 'sem setup' : '—');
@@ -562,11 +564,64 @@ function springWatchNow(forming, rs) {
   }
   return null;
 }
+// Varredura/rejeição sobre nível PROVISÓRIO (sem faixa validada): só vigia.
+function provWatchNow(forming, prov) {
+  if (!forming || !prov) return null;
+  if (forming.low < prov.low && forming.close >= prov.low) {
+    return { kind: 'SPRING', text: '🟡 SPRING EM FORMAÇÃO (nível provisório) — varredura abaixo de $' + fmtP(prov.low) + '; aguardando o fechamento — faixa NÃO validada', side: 'ACC' };
+  }
+  if (forming.high > prov.high && forming.close <= prov.high) {
+    return { kind: 'UTAD', text: '🟡 UTAD EM FORMAÇÃO (nível provisório) — varredura acima de $' + fmtP(prov.high) + '; aguardando o fechamento — faixa NÃO validada', side: 'DIST' };
+  }
+  return null;
+}
+// Teste do Spring/UTAD se formando AGORA na vela aberta (espelho visual do
+// teste da máquina; a confirmação oficial só vem no candle fechado).
+function springTestWatchNow(forming, ctx) {
+  if (!forming || !ctx || !(ctx.atr > 0) || ctx.extreme == null) return null;
+  const acc = ctx.side === 'ACC';
+  const volOk = ctx.volRelNow != null && ctx.volRelSpring != null ? ctx.volRelNow < ctx.volRelSpring : true;
+  const ok = acc
+    ? (forming.low > ctx.extreme && forming.low <= ctx.bot + 0.75 * ctx.atr && forming.close >= ctx.bot - 0.25 * ctx.atr)
+    : (forming.high < ctx.extreme && forming.high >= ctx.top - 0.75 * ctx.atr && forming.close <= ctx.top + 0.25 * ctx.atr);
+  if (ok && volOk) {
+    return { kind: 'TEST', text: '🧪 TESTE EM FORMAÇÃO na vela aberta — ' + (acc ? 'Spring' : 'UTAD') + ' segurando a borda com volume menor; confirma só no fechamento', side: ctx.side };
+  }
+  return null;
+}
+// SOS/SOW se formando agora (força pós-teste ainda na vela aberta).
+function strengthWatchNow(forming, ctx) {
+  if (!forming || !ctx || !(ctx.atr > 0)) return null;
+  const acc = ctx.side === 'ACC';
+  const spreadOk = (forming.high - forming.low) >= 1.0 * ctx.atr;
+  const volOk = ctx.volRelNow == null || ctx.volRelNow >= 1.3;
+  const ok = acc ? (forming.close >= ctx.top) : (forming.close <= ctx.bot);
+  if (ok && spreadOk && volOk) {
+    return { kind: acc ? 'SOS' : 'SOW', text: '🚀 ' + (acc ? 'SOS' : 'SOW') + ' EM FORMAÇÃO na vela aberta — ' + (acc ? 'demanda' : 'oferta') + ' rompendo ' + (acc ? 'o topo' : 'o fundo') + ' do range; confirma só no fechamento', side: ctx.side };
+  }
+  return null;
+}
 function updateSpringWatchBadge(forming) {
   try {
     const el = $('springWatch'); if (!el) return;
     const rs = state.chartSprings && state.chartSprings.state;
-    const w = forming ? springWatchNow(forming, rs) : null;
+    let w = forming ? springWatchNow(forming, rs) : null;
+    if (!w && forming) {
+      // Vigilância ao vivo (V6.2 adaptada): teste/força do plano e, sem faixa,
+      // níveis provisórios. Antecipação visual na vela aberta — nunca sinal.
+      const closed = state.candles && state.candles.length > 1 ? state.candles.slice(0, -1) : [];
+      const plan = state.wyckHunter;
+      if (plan && plan.spring && plan.state && closed.length >= 21) {
+        const atrArr = atrSMA(closed, 14);
+        const atrNow = atrArr[atrArr.length - 1] || 0;
+        const vAvg = closed.slice(-20).reduce((s2, k) => s2 + (k.volume || 0), 0) / 20;
+        const volRelNow = vAvg > 0 ? (forming.volume || 0) / vAvg : null;
+        const ctx = { side: plan.state.side, top: plan.state.top, bot: plan.state.bot, extreme: plan.spring.extreme, volRelSpring: plan.spring.volRel, volRelNow, atr: atrNow };
+        if (plan.spring.testedIdx == null && plan.spring.failedIdx == null && plan.spring.life && plan.spring.life.indexOf('IDENTIFICADO') === 0) w = springTestWatchNow(forming, ctx);
+        else if (plan.spring.life === 'CONFIRMADO') w = strengthWatchNow(forming, ctx);
+      }
+      if (!w && closed.length >= 30) w = provWatchNow(forming, wyckProvisionalLevels(closed));
+    }
     if (w) { el.textContent = w.text; el.hidden = false; }
     else { el.hidden = true; el.textContent = ''; }
   } catch (e) {}
@@ -613,7 +668,7 @@ function renderSpringFeed() {
       return `<div class="wy-op-row" data-tf="${op.tf}" data-time="${op.confirmTime || op.time}">
       <span class="wy-op-tf">${op.tf}</span>
       <b>${op.springKind}${op.subtype && op.subtype !== 'CLÁSSICO' ? ' · ' + op.subtype : ''}</b>
-      <span class="wy-op-struct">${op.structure}${op.modality === 'A' ? ' · A-prelim' : ''}${op.riskBlocked ? ' · ⚠️ risco >3×ATR' : ''}${op.rsiDiv ? ' · RSI ' + op.rsiDiv.toLowerCase().replace('_', ' ') : ''}</span>
+      <span class="wy-op-struct">${op.structure}${op.modality === 'A' ? ' · A-prelim' : ''}${op.riskBlocked ? ' · ⚠️ risco >3×ATR' : ''}${op.rsiDiv ? ' · RSI ' + op.rsiDiv.toLowerCase().replace('_', ' ') : ''}${op.chaseAtr != null && op.chaseAtr > 1 ? ' · ⚠️ perseguição ' + op.chaseAtr + '×ATR' : ''}${op.rr1 != null && op.rr1 < 1 ? ' · espaço <1R' : ''}</span>
       <span class="wy-op-status ${stClass}">${stTxt}${op.r != null ? ' (' + (op.r >= 0 ? '+' : '') + Number(op.r).toFixed(2) + 'R)' : ''}</span>
       <span class="mono wy-op-levels">$${fmtP(op.entry)} → TP3 $${fmtP(op.tp3)} · R:R 1:${op.rr3}${op.rsiAt != null ? ' · RSI ' + op.rsiAt : '' }${op.quality != null ? ' · Q ' + op.quality : ''}</span>
     </div>`;
@@ -642,7 +697,15 @@ function renderSpringFeed() {
       const a = opsAll.filter(o => o.status === 'ATIVO').length;
       const na = opsAll.filter(o => o.status === 'NAO_ASSUMIDA').length;
       const ex = opsAll.filter(o => o.status === 'EXPIRADA').length;
-      stEl.textContent = 'Histórico ' + state.tf + ': ' + opsAll.length + ' ops · ' + w + 'W/' + l + 'L' + (w + l ? ' (W/L ' + (l ? (w / l).toFixed(2) : '∞') + ')' : '') + ' · ' + a + ' ativa(s)' + (na ? ' · ' + na + ' não assumida(s): posição já ocupada' : '') + (ex ? ' · ' + ex + ' expirada(s) por tempo' : '') + ' · simulação interna, sem taxas/funding.';
+      const closedOps = opsAll.filter(o => (o.status === 'LUCRO' || o.status === 'PREJUIZO') && typeof o.r === 'number');
+      let perf = '';
+      if (closedOps.length) {
+        let cum = 0, peak = 0, dd = 0, gw = 0, gl = 0;
+        closedOps.forEach(o2 => { cum += o2.r; peak = Math.max(peak, cum); dd = Math.max(dd, peak - cum); if (o2.r > 0) gw += o2.r; else gl -= o2.r; });
+        const expR = cum / closedOps.length;
+        perf = ' · exp ' + (expR >= 0 ? '+' : '') + expR.toFixed(2) + 'R/op · PF ' + (gl > 0 ? (gw / gl).toFixed(2) : '∞') + ' · DDmáx ' + dd.toFixed(1) + 'R';
+      }
+      stEl.textContent = 'Histórico ' + state.tf + ': ' + opsAll.length + ' ops · ' + w + 'W/' + l + 'L' + (w + l ? ' (W/L ' + (l ? (w / l).toFixed(2) : '∞') + ')' : '') + ' · ' + a + ' ativa(s)' + (na ? ' · ' + na + ' não assumida(s) (ocupada/risco)' : '') + (ex ? ' · ' + ex + ' expirada(s) por tempo' : '') + perf + ' · simulação interna, sem taxas/funding.';
     }
   } catch (e) {}
 }
@@ -655,7 +718,7 @@ function renderHunter() {
     if (!plan || !plan.state) {
       if (stEl) { stEl.textContent = 'SEM SETUP OPERACIONAL'; stEl.className = 'wy-hunter-status wy-hs-none'; }
       if (lifeEl) lifeEl.innerHTML = '';
-      if (modsEl) modsEl.innerHTML = '<div class="muted">Sem trading range Wyckoff ativo neste TF — o Spring Hunter segue vigiando: o estado POTENCIAL aparece na aproximação da borda do range.</div>';
+      if (modsEl) modsEl.innerHTML = '<div class="muted">Sem trading range Wyckoff ativo neste TF — o Spring Hunter segue vigiando: POTENCIAL na aproximação da borda do range; sem faixa, só os níveis provisórios de pivôs (painel Wyckoff, com ~) servem de referência — varredura neles é vigia, nunca estrutura validada.</div>';
       if (juEl) juEl.innerHTML = '';
       set('wyInvalidate', plan ? plan.invalidation : '');
       set('wySizing', '');
@@ -977,7 +1040,7 @@ if (typeof window !== 'undefined') window.addEventListener('DOMContentLoaded', (
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
     state, load, computeWyck, updateChart,
-    springWatchNow, refreshChartSprings, renderSpringFeed,
+    springWatchNow, provWatchNow, springTestWatchNow, strengthWatchNow, refreshChartSprings, renderSpringFeed,
     renderWyckoff, renderHunter, renderRadar, renderLiquidity, wyckAlertCheck,
   };
 }

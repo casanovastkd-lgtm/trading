@@ -739,3 +739,51 @@ Evidências: fixture de sobreposição com 10 checks novos em
 barras, EXPIRADA com R, scan opsActive ≤1), invariante no `test_pro_v51.js` e
 3 checks de UI no `test_springops_app.js` (≤1 `st-ativo`, linha de foco,
 placar ≤1). Suíte: 8 arquivos verdes.
+
+## 19. v33 — Absorção da lógica V6.2 (WYCKOFF HUNTER PRO Pine)
+
+Confronto da V6.2 (Pine, estrutura por clusters de pivôs + motor visual de
+tempo real) × app v32. Adotado o que é causal e precisável no nosso motor;
+nada de repaint — toda decisão operacional continua sobre candle fechado.
+
+Adotado:
+
+- **Divergências com tetos**: distância máxima de 60 barras entre pivôs e
+  margem mínima de RSI (>2) — divergência distante ou fraca não pontua.
+- **Qualidade refinada**: −10 por divergência contrária ativa na janela de
+  24 barras (`rsiDivOpp`) e bônus de até +10 pela rejeição do candle de
+  confirmação (`closeLoc` direcional, 0,5→0 a 0,9→+10). Campos novos em
+  todas as ops; defaults neutros preservam a escala anterior.
+- **Portão de risco duro** (maxStop da V6.2): stop >3×ATR agora RECUSA a
+  operação no livro — `NAO_ASSUMIDA` com `blockReason`, fora do W/L,
+  substituindo a anotação pura da v30. No gráfico, a recusa aparece como ×.
+  Perseguição pós-gatilho (`chaseAtr` >1×ATR, ops de canal) e espaço <1R
+  até o TP1 viram avisos no feed/justificativa, não recusa.
+- **Níveis provisórios** (`wyckProvisionalLevels`): sem faixa validada, o
+  último pivô confirmado L4/R4 de cada lado (fallback: extremos rolantes de
+  24 barras, largura mínima 1×ATR). Exibidos com "~" no painel Wyckoff e
+  usados só como vigia — nunca como estrutura.
+- **Vigilância ao vivo na vela aberta** (cadeia única no badge): evento sobre
+  nível provisório, teste do Spring em formação e SOS/SOW em formação —
+  sempre rotulados "aguarda fechamento", nunca sinal de entrada.
+- **Placar de performance**: expectativa (R/op), fator de lucro e DD máximo
+  em R calculados sobre as ops fechadas assumidas do TF em tela.
+
+Mantido deliberadamente:
+
+- Máquina causal A–E com SOS/SOW/LPS/LPSY e teste próprio (janela de 6
+  barras, volume menor que o do evento) em vez do Test Engine de zona
+  inclinada da V6.2 — o canal adaptativo já cobre inclinação por regressão,
+  e o núcleo de fases é mais rico que a "fase hipótese" por priorMove.
+- Sem plano projetado sem evento (Caso C da V6.2): sem Spring/UT confirmado
+  não se desenham entrada/stop/alvos — só a referência provisória. Regra do
+  app preservada (nada de expectativa sem causa).
+- Alvos estruturais em vez de 1R/2R/3R com parciais/BE; custos já entram no
+  cálculo de R via feePct. Score segue contexto causal, não probabilidade,
+  sem portão rígido de score.
+
+Evidências: checks novos de tetos de divergência, qualidade (penalidade/
+bônus), chase do canal e causalidade dos provisórios em
+`tests/test_pro_v51.js`; portão de risco >3×ATR com fixture dedicada em
+`tests/test_springops.js`; vigilância ao vivo (unidades puras) e placar de
+performance em `tests/test_springops_app.js`. Suíte: 8 arquivos verdes.
