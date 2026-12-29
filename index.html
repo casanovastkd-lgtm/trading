@@ -35,7 +35,7 @@
         </svg>
       </div>
       <div>
-        <div class="brand-name">WYCKOFF <span>HUNTER AI</span> <span class="brand-ver">v27</span></div>
+        <div class="brand-name">WYCKOFF <span>HUNTER AI</span> <span class="brand-ver">v28</span></div>
         <div class="brand-sub">SPRING HUNTER · RADAR WYCKOFF 15 TFs · LIQUIDEZ · BTC PERP</div>
       </div>
     </div>
@@ -91,6 +91,7 @@
       <label class="pill-toggle"><input type="checkbox" id="ovEMA20" checked /><span>EMA20</span></label>
       <label class="pill-toggle"><input type="checkbox" id="ovSR" checked /><span>Sup./Resist.</span></label>
       <label class="pill-toggle"><input type="checkbox" id="ovWyck" checked /><span>Wyckoff</span></label>
+      <label class="pill-toggle"><input type="checkbox" id="ovSprings" checked /><span>Springs ao vivo</span></label>
       <label class="pill-toggle"><input type="checkbox" id="ovFlush" checked /><span>Entradas S/R</span></label>
     </div>
 
@@ -115,6 +116,7 @@
           </div>
           <div class="chart-head-right">
             <div id="ohlcLegend" class="ohlc mono"></div>
+            <div id="springWatch" class="spring-watch" hidden></div>
             <button id="expandBtn" class="btn-mini" title="Expandir o gráfico em tela cheia (ou dois cliques no gráfico)">⛶ Expandir</button>
           </div>
         </div>
@@ -227,6 +229,12 @@
           </table>
         </div>
         <div id="wyScanNote" class="muted">Clique numa linha para abrir o timeframe no gráfico.</div>
+      </div>
+
+      <div class="card">
+        <div class="label">Spring Ops · ao vivo (todos os TFs)</div>
+        <div id="wyOpsFeed" class="wy-ops-feed"><div class="muted">Escaneando springs nos TFs…</div></div>
+        <div class="muted wy-note">Operações geradas por Springs/UTADs em candle fechado — estruturas BASE, REACC/REDIST e avulsos de pivô, com subtipos WICK/CLÁSSICO/SHAKEOUT. Clique numa operação para abrir o TF e ir ao candle do evento. Modalidade A = preliminar (risco alto, tracejada).</div>
       </div>
 
       <div class="card">
@@ -346,7 +354,7 @@
 
   <div id="toasts" class="toasts"></div>
 
-  <script src="engine.js?v=27"></script>
-  <script src="app.js?v=27"></script>
+  <script src="engine.js?v=28"></script>
+  <script src="app.js?v=28"></script>
 </body>
 </html>

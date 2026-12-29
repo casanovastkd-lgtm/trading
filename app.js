@@ -27,7 +27,7 @@ const PREF_KEY = 'biv_prefs_v1', JR_KEY = 'biv_journal_v1';
 
 const state = {
   symbol: 'BTCUSDT', tf: COLH_TF, swing: SWING, limit: 300,
-  overlays: { ob: true, fvg: true, liq: true, bos: true, ema: true, vwap: true, bb: true, ema20: true, flush: true, sr: true, wyck: true },
+  overlays: { ob: true, fvg: true, liq: true, bos: true, ema: true, vwap: true, bb: true, ema20: true, flush: true, sr: true, wyck: true, springs: true },
   srZones: [], btiEval: null, btiStats: null, btiClean: [], btiStatsKey: 0, btiTs: 0, ws: null, wsTf: null, wsTimer: null, btiHistFilter: 'ALL', btiJournalView: [], btiZonesKey: 0, bti15m: null, btiSrCompare: null,
   cycleMargin: 200, colh: null, colhInfo: null,
   alertsOn: false, autoSec: VIGIL_SEC, loading: false,
@@ -363,6 +363,23 @@ function updateChart(res) {
     }
   }
 
+  // SPRING OPS AO VIVO: operação ATIVA do TF do gráfico (todas as estruturas).
+  // B/avulsa = validada (amarela); A = preliminar tracejada cinza (nunca validada).
+  if (state.overlays.springs && state.chartSprings && state.chartSprings.ops.length) {
+    const sprAct = state.chartSprings.ops.filter(o2 => o2.status === 'ATIVO').pop();
+    if (sprAct) {
+      const sprPrelim = sprAct.modality === 'A';
+      addLine(sprAct.entry, sprPrelim ? 'rgba(148,163,184,0.9)' : '#F0B90B', (sprPrelim ? 'A PRELIM ' : 'SPRING OP ') + sprAct.springKind + ' $' + fmtP(sprAct.entry) + (sprAct.subtype && sprAct.subtype !== 'CLÁSSICO' ? ' · ' + sprAct.subtype : ''), sprPrelim ? LS.Dashed : LS.Solid);
+      addLine(sprAct.stop, sprPrelim ? 'rgba(148,163,184,0.7)' : '#f6465d', 'STOP $' + fmtP(sprAct.stop), sprPrelim ? LS.Dashed : LS.Solid);
+      if (!sprPrelim) {
+        addLine(sprAct.tp1, 'rgba(14,203,129,0.75)', 'TP1 $' + fmtP(sprAct.tp1), LS.Dashed);
+        addLine(sprAct.tp2, 'rgba(14,203,129,0.9)', 'TP2 $' + fmtP(sprAct.tp2), LS.Dashed);
+        addLine(sprAct.tp3, '#0ecb81', 'TP3 $' + fmtP(sprAct.tp3), LS.Solid);
+      }
+      addLine(sprAct.extreme, 'rgba(246,70,93,0.6)', 'EXTREMO $' + fmtP(sprAct.extreme), LS.Dashed, false);
+    }
+  }
+
   const markers = [];
   if (state.overlays.bos) {
     c.slice(-250).forEach(k => { // relevância: só marcações recentes (undefined = sem poluição)
@@ -412,6 +429,20 @@ function updateChart(res) {
       wyByTime[mt] = { time: mt, position: accM ? 'belowBar' : 'aboveBar', color: evColM[ev2.type] || 'rgba(148,163,184,0.9)', shape: 'circle', text: ev2.type };
     });
     Object.values(wyByTime).forEach(mk2 => markers.push(mk2));
+  }
+  if (state.overlays.springs && state.chartSprings && state.chartSprings.ops.length) {
+    // Histórico de operações de Spring do TF em tela (range + avulsos), por status:
+    // verde = alvo atingido, âmbar = ativa, vermelho = stop/invalidada.
+    const takenSpr = new Set(markers.map(m => m.time));
+    const chartTimes3 = new Set(c.map(k => t(k)));
+    state.chartSprings.ops.slice(-40).forEach(op => {
+      const mt = Math.round((op.confirmTime || op.time) / 1000);
+      if (!chartTimes3.has(mt) || takenSpr.has(mt)) return;
+      takenSpr.add(mt);
+      const col = op.status === 'LUCRO' ? 'rgba(14,203,129,0.95)' : (op.status === 'ATIVO' ? '#F0B90B' : 'rgba(246,70,93,0.85)');
+      const lbl = op.springKind + (op.subtype === 'SHAKEOUT' ? ' OUT' : op.subtype === 'WICK' ? ' WICK' : '');
+      markers.push({ time: mt, position: op.dir === 'LONG' ? 'belowBar' : 'aboveBar', color: col, shape: 'circle', text: lbl });
+    });
   }
   markers.sort((a, b) => a.time - b.time);
   S.candle.setMarkers(markers);
@@ -917,10 +948,11 @@ async function refreshMtfScan() {
     }
     state.mtfSeries = series;
     state.mtfTs = Date.now();
-    state.mtfScan = wyckMtfScan(series, { hunter: state.wyckHunter, liquidityScore: wyckLiqScore() });
+    state.mtfScan = wyckMtfScan(series, { withOps: true, hunter: state.wyckHunter, liquidityScore: wyckLiqScore() });
   } catch (e) { /* radar nunca quebra o terminal */ }
   state.mtfScanRunning = false;
   renderRadar();
+  renderSpringFeed();
 }
 function scheduleMtfScan() { setTimeout(() => { refreshMtfScan(); }, 1200); }
 function renderRadar() {
@@ -972,6 +1004,84 @@ function wyckAlertCheck() {
   else if (life.indexOf('COM FORÇA') >= 0) wyckNotify('🚀 ' + nome + ' CONFIRMADO COM FORÇA — possível ' + dirTxt, 'Teste bem-sucedido + SOS/SOW. Plano validado no painel Spring Hunter (modalidades B/C).', dirTxt);
   else if (life.indexOf('CONFIRMADO') === 0) wyckNotify('✅ ' + nome + ' CONFIRMADO — possível ' + dirTxt, 'Teste bem-sucedido na zona varrida. Modalidade B validada no painel Spring Hunter.', dirTxt);
   else if (life === 'INVALIDADO') wyckNotify('⚠️ ' + nome + ' INVALIDADO', 'A estrutura perdeu a condição de validade (undercut ou sem teste na janela).', 'info');
+}
+
+/* ---------------- SPRING OPS AO VIVO (v28): gráfico que caça Springs ----------------
+   O gráfico do TF em tela desenha TODAS as operações de Spring/UTAD detectadas
+   (range BASE/REACC/REDIST + avulsos de pivô), alimenta o feed cross-TF e
+   vigia a vela EM FORMAÇÃO (observação preliminar — nunca entrada validada). */
+// Vigia da vela em formação: varredura intra-candle da borda do range com o
+// preço atual já de volta dentro. É observação ao vivo, NÃO gatilho (o
+// gatilho só existe no fechamento do candle — regra causal do sistema).
+function springWatchNow(forming, rs) {
+  if (!forming || !rs || rs.top == null || rs.bot == null) return null;
+  if (rs.side === 'ACC' && forming.low < rs.bot && forming.close >= rs.bot) {
+    return { kind: 'SPRING', text: '🟡 SPRING EM FORMAÇÃO — varredura abaixo de $' + fmtP(rs.bot) + '; aguardando o fechamento', side: 'ACC' };
+  }
+  if (rs.side === 'DIST' && forming.high > rs.top && forming.close <= rs.top) {
+    return { kind: 'UTAD', text: '🟡 UTAD EM FORMAÇÃO — varredura acima de $' + fmtP(rs.top) + '; aguardando o fechamento', side: 'DIST' };
+  }
+  return null;
+}
+function updateSpringWatchBadge(forming) {
+  try {
+    const el = $('springWatch'); if (!el) return;
+    const rs = state.chartSprings && state.chartSprings.state;
+    const w = forming ? springWatchNow(forming, rs) : null;
+    if (w) { el.textContent = w.text; el.hidden = false; }
+    else { el.hidden = true; el.textContent = ''; }
+  } catch (e) {}
+}
+// Recalcula as operações de Spring do TF do gráfico (candles FECHADOS).
+function refreshChartSprings() {
+  try {
+    const all = state.candles && state.candles.length ? state.candles : [];
+    const closed = all.slice(0, -1);
+    state.chartSprings = closed.length >= 90 ? wyckSpringOps(closed, {}) : null;
+    updateSpringWatchBadge(null);
+    renderSpringFeed();
+  } catch (e) { state.chartSprings = null; }
+}
+// Feed ao vivo: última operação de Spring por TF (radar) + TF do gráfico.
+function renderSpringFeed() {
+  try {
+    const el = $('wyOpsFeed'); if (!el) return;
+    const byTf = {};
+    const put = (tf, op) => { if (op && (!byTf[tf] || op.time > byTf[tf].time)) byTf[tf] = op; };
+    ((state.mtfScan && state.mtfScan.rows) || []).forEach(r => { if (r.lastOp) put(r.tf, Object.assign({ tf: r.tf }, r.lastOp)); });
+    if (state.chartSprings) state.chartSprings.ops.forEach(op => put(state.tf, Object.assign({ tf: state.tf }, op)));
+    let list = Object.values(byTf);
+    list.sort((x, y) => ((x.status === 'ATIVO' ? 0 : 1) - (y.status === 'ATIVO' ? 0 : 1)) || (y.time - x.time));
+    list = list.slice(0, 10);
+    if (!list.length) {
+      el.innerHTML = '<div class="muted">Nenhum Spring/UTAD recente nos TFs escaneados — a vigia continua a cada candle fechado.</div>';
+      return;
+    }
+    const stCls = s2 => s2 === 'ATIVO' ? 'st-ativo' : s2 === 'LUCRO' ? 'st-lucro' : 'st-loss';
+    el.innerHTML = list.map(op => `<div class="wy-op-row" data-tf="${op.tf}" data-time="${op.confirmTime || op.time}">
+      <span class="wy-op-tf">${op.tf}</span>
+      <b>${op.springKind}${op.subtype && op.subtype !== 'CLÁSSICO' ? ' · ' + op.subtype : ''}</b>
+      <span class="wy-op-struct">${op.structure}${op.modality === 'A' ? ' · A-prelim' : ''}</span>
+      <span class="wy-op-status ${stCls(op.status)}">${op.status}${op.r != null ? ' (' + (op.r >= 0 ? '+' : '') + Number(op.r).toFixed(2) + 'R)' : ''}</span>
+      <span class="mono wy-op-levels">$${fmtP(op.entry)} → TP3 $${fmtP(op.tp3)} · R:R 1:${op.rr3}</span>
+    </div>`).join('');
+    if (el.querySelectorAll) el.querySelectorAll('.wy-op-row').forEach(row => {
+      row.addEventListener('click', () => {
+        const tf2 = row.dataset.tf, t2 = +row.dataset.time;
+        const switched = tf2 && tf2 !== state.tf;
+        if (switched) setTf(tf2);
+        setTimeout(() => {
+          try {
+            if (state.chart && state.chart.timeScale && t2) {
+              const sec = Math.round(t2 / 1000);
+              const tfSec = (WYCK_TF_MIN[tf2] || 60) * 60;
+              state.chart.timeScale().setVisibleRange({ from: sec - 70 * tfSec, to: sec + 45 * tfSec });
+            }
+          } catch (e) {}
+        }, switched ? 900 : 60);
+      });
+    });
+  } catch (e) {}
 }
 function renderHunter() {
   try {
@@ -1068,6 +1178,8 @@ function startBTIWs() {
         const pe = $('btiPrice'); if (pe) pe.textContent = '$' + fmtP(bar.close);
         const upEl = $('btiUpdated'); if (upEl) upEl.textContent = 'atualizado ' + new Date().toLocaleTimeString('pt-BR', { hour12: false });
         const hp = $('price'); if (hp) hp.textContent = fmtP(bar.close);
+        updateSpringWatchBadge(bar);
+        if (k.x) { clearTimeout(state._sprRefreshT); state._sprRefreshT = setTimeout(() => { refreshChartSprings(); if (state.result) updateChart(state.result); }, 250); }
       } catch (e) {}
     };
     ws.onerror = () => { try { ws.close(); } catch (e) {} };
@@ -1914,6 +2026,7 @@ async function load() {
     const multi = ['1h', '4h', '1d'].map(tf => ({ tf, trend: byTf[tf] ? byTf[tf].trend : '—' }));
 
     state.candles = res.candles; state.results = byTf; state.result = res;
+    refreshChartSprings();
     state.multi = multi; state.ticker = ticker;
     state.failStreak = 0; state.nextRetryAt = 0;
 
@@ -2072,7 +2185,7 @@ if (typeof window !== 'undefined') window.addEventListener('DOMContentLoaded', (
 
   if (prefs.balance != null) $('balance').value = prefs.balance;
   if (prefs.riskPct != null) $('riskPct').value = prefs.riskPct;
-  const ovMap = { ovOB: 'ob', ovFVG: 'fvg', ovLiq: 'liq', ovBOS: 'bos', ovEMA: 'ema', ovVWAP: 'vwap', ovBB: 'bb', ovEMA20: 'ema20', ovFlush: 'flush', ovSR: 'sr', ovWyck: 'wyck' };
+  const ovMap = { ovOB: 'ob', ovFVG: 'fvg', ovLiq: 'liq', ovBOS: 'bos', ovEMA: 'ema', ovVWAP: 'vwap', ovBB: 'bb', ovEMA20: 'ema20', ovFlush: 'flush', ovSR: 'sr', ovWyck: 'wyck', ovSprings: 'springs' };
   Object.entries(ovMap).forEach(([id, key]) => { $(id).checked = !!state.overlays[key]; });
   syncTfButtons();
 
@@ -2199,6 +2312,6 @@ if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
     loadColheita, saveColheita, activeColheitaCycle, colheitaCycle, confirmColheita, discardColheita,
     cycleAvg, cyclePnl, cycleFilledCount, nextDirective, ordersText, guardStatus, colheitaRatio, freshColhGuards,
-    renderVerdict, renderRisk, exportJournalCsv, updateBTI, renderBTI, hideLegacyBTI, state,
+    renderVerdict, renderRisk, exportJournalCsv, updateBTI, renderBTI, hideLegacyBTI, state, springWatchNow, refreshChartSprings, renderSpringFeed,
   };
 }
