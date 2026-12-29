@@ -363,3 +363,21 @@ body.chart-focus #chart { height: calc(100vh - 310px); min-height: 420px; }
   .bti-opp-state { font-size: 17px; }
   .layout { gap: 10px; }
 }
+
+/* Wyckoff — Composite Man */
+.wy-badges { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 6px 0 8px; }
+.wy-badge { font-size: 11px; font-weight: 700; padding: 3px 9px; border-radius: 999px; letter-spacing: .04em; border: 1px solid transparent; }
+.wy-side { background: rgba(148,163,184,.14); color: #cbd5e1; border-color: rgba(148,163,184,.35); }
+.wy-acc { background: rgba(240,185,11,.14); color: #f0b90b; border-color: rgba(240,185,11,.4); }
+.wy-dist { background: rgba(168,85,247,.14); color: #c084fc; border-color: rgba(168,85,247,.4); }
+.wy-phase-a { background: rgba(148,163,184,.14); color: #cbd5e1; }
+.wy-phase-b { background: rgba(77,179,255,.14); color: #4db3ff; }
+.wy-phase-c { background: rgba(14,203,129,.14); color: #0ecb81; }
+.wy-phase-d { background: rgba(240,185,11,.18); color: #f0b90b; }
+.wy-phase-e { background: rgba(240,185,11,.3); color: #ffd75e; }
+.wy-mode-btns { margin-left: auto; display: inline-flex; gap: 4px; }
+.wy-mode-btns .btn-mini.on { color: #0b0e11; background: var(--yellow); border-color: var(--yellow); }
+.wy-narrative { font-size: 12.5px; line-height: 1.5; color: #dbe4f0; margin: 4px 0 10px; }
+.wy-events { font-size: 11px; color: #93a4bd; margin: 8px 0; word-break: break-word; }
+.wy-compare { margin-top: 10px; font-size: 12px; line-height: 1.55; }
+.wy-range, .wy-plan { margin-top: 8px; }

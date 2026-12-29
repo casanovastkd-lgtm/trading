@@ -79,6 +79,7 @@
       <label class="pill-toggle"><input type="checkbox" id="ovBB" checked /><span>Bollinger 2.6σ</span></label>
       <label class="pill-toggle"><input type="checkbox" id="ovEMA20" checked /><span>EMA20</span></label>
       <label class="pill-toggle"><input type="checkbox" id="ovSR" checked /><span>Sup./Resist.</span></label>
+      <label class="pill-toggle"><input type="checkbox" id="ovWyck" checked /><span>Wyckoff</span></label>
       <label class="pill-toggle"><input type="checkbox" id="ovFlush" checked /><span>Entradas S/R</span></label>
     </div>
 
@@ -151,6 +152,38 @@
           <div><span>Risco/retorno</span><b id="btiRR">—</b></div>
           <div><span>Validade</span><b id="btiValid">—</b></div>
         </div>
+      </div>
+
+      <div class="card wyck-card">
+        <div class="label">Wyckoff · Composite Man (1h fechado)</div>
+        <div class="wy-badges">
+          <span id="wySide" class="wy-badge wy-side">—</span>
+          <span id="wyPhase" class="wy-badge wy-phase-a">SEM RANGE</span>
+          <span class="wy-mode-btns">
+            <button class="btn-mini" id="wyModeC" title="Entrar na Fase C: Spring/UTAD testado">C</button>
+            <button class="btn-mini" id="wyModeD" title="Entrar na Fase D: LPS/LPSY após SOS/SOW">D</button>
+            <button class="btn-mini" id="wyModeCD" title="Primeiro gatilho (C ou D)">CD</button>
+          </span>
+        </div>
+        <div id="wyNarrative" class="wy-narrative">Aguardando histórico 1h…</div>
+        <div class="bti-plan mono wy-range">
+          <div><span>Topo do range</span><b id="wyTop">—</b></div>
+          <div><span>Fundo do range</span><b id="wyBot">—</b></div>
+          <div><span>Causa (altura)</span><b id="wyHeight">—</b></div>
+          <div><span>Barras no range</span><b id="wyBars">—</b></div>
+          <div><span>Spring/UTAD</span><b id="wySpring">—</b></div>
+          <div><span>Evento recente</span><b id="wyLastEv">—</b></div>
+        </div>
+        <div id="wyEvents" class="wy-events mono">—</div>
+        <div class="bti-plan mono wy-plan">
+          <div><span>Setup Wyckoff</span><b id="wyKind">—</b></div>
+          <div><span>Entrada</span><b id="wyEntry" class="bti-yellow">—</b></div>
+          <div><span>Stop-loss</span><b id="wyStop" class="bti-red">—</b></div>
+          <div><span>Take-profit</span><b id="wyTarget" class="bti-green">—</b></div>
+          <div><span>Risco/retorno</span><b id="wyRR">—</b></div>
+          <div><span>Estado</span><b id="wyStatus">—</b></div>
+        </div>
+        <div id="wyCompare" class="muted wy-compare">Comparador C/D/CD: calculando…</div>
       </div>
 
       <div class="card">
@@ -256,7 +289,7 @@
 
   <div id="toasts" class="toasts"></div>
 
-  <script src="engine.js?v=24"></script>
-  <script src="app.js?v=24"></script>
+  <script src="engine.js?v=25"></script>
+  <script src="app.js?v=25"></script>
 </body>
 </html>

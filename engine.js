@@ -1696,6 +1696,327 @@ function srCompareSystems(candles, opts) {
   return out;
 }
 
+
+// ---------------------------------------------------------------------------
+// WYCKOFF — motor do Método Wyckoff (v25): reconstrução completa do app.
+// Lê o mercado pelo modelo do Composite Man: acumulação/distribuição em
+// trading ranges (fases A–E), eventos PS/SC/AR/ST/Spring/Teste/SOS/LPS e
+// espelhos PSY/BC/AR/ST/UT/UTAD/SOW/LPSY, com confirmação causal (só candles
+// fechados; pivô de fase C confirmado por teste; entrada só na Fase C
+// testada ou na Fase D — nunca na Fase A). Limiares calibrados pela
+// literatura Wyckoff e por scanners públicos (spread do clímax >=1,8xATR,
+// volume relativo >=2,5 em cripto, fechamento do clímax a >=30% da altura,
+// penetração de Spring/UTAD <=1xATR, teste em <=6 barras). Alvo por projeção
+// da causa (altura do range — aproximação da contagem P&F clássica).
+// ---------------------------------------------------------------------------
+const WYCK_CFG = {
+  climaxSpreadAtr: 1.8, climaxVolRel: 2.5, climaxCloseOff: 0.3,
+  priorLegAtr: 3.0, priorLegBars: 40,
+  arWindow: 15, arRetrace: 0.35,
+  stNearEdgeAtr: 0.5, stVolVsClimax: 0.65, stDeepBreakAtr: 0.3,
+  phaseAMaxBars: 30, phaseBMaxBars: 160, phaseCIdleBars: 30,
+  breakMaxAtr: 1.0, springCloseBars: 3, testWindowBars: 6, testUndercutAtr: 0.25,
+  sosVolRel: 1.3, sosSpreadAtr: 1.0, lpsVolVsSos: 0.8, lpsHoldFrac: 0.3,
+  rangeMaxBars: 240, phaseEVisibleBars: 20,
+};
+function wyckVolAvg(candles, i, n) {
+  let s = 0, cN = 0;
+  for (let j = Math.max(0, i - (n || 20)); j < i; j++) { s += candles[j].volume || 0; cN++; }
+  return cN ? s / cN : 0;
+}
+function wyckClimaxAt(candles, ind, i, dir) {
+  // dir 'ACC' = selling climax; 'DIST' = buying climax. Só dados até i.
+  const c = candles[i]; if (!c) return null;
+  const atr = ind.atr[i] || 0; if (!(atr > 0)) return null;
+  const spread = c.high - c.low;
+  if (spread < WYCK_CFG.climaxSpreadAtr * atr) return null;
+  const va = wyckVolAvg(candles, i, 20);
+  const volRel = va > 0 ? (c.volume || 0) / va : 0;
+  if (volRel < WYCK_CFG.climaxVolRel) return null;
+  const closePos = spread > 0 ? (c.close - c.low) / spread : 0;
+  if (dir === 'ACC' && closePos < WYCK_CFG.climaxCloseOff) return null;
+  if (dir === 'DIST' && closePos > 1 - WYCK_CFG.climaxCloseOff) return null;
+  const w0 = Math.max(0, i - WYCK_CFG.priorLegBars);
+  let hi = -Infinity, lo = Infinity;
+  for (let j = w0; j < i; j++) { hi = Math.max(hi, candles[j].high); lo = Math.min(lo, candles[j].low); }
+  const atrMed = wyckAtrMed(ind.atr, i);
+  if (dir === 'ACC') {
+    if (!(hi - c.low >= WYCK_CFG.priorLegAtr * atrMed)) return null;
+    if (c.low > lo + 0.25 * atr) return null;
+  } else {
+    if (!(c.high - lo >= WYCK_CFG.priorLegAtr * atrMed)) return null;
+    if (c.high < hi - 0.25 * atr) return null;
+  }
+  return { idx: i, time: c.time, volRel: +volRel.toFixed(2), spreadAtr: +(spread / atr).toFixed(2), closePos: +closePos.toFixed(3) };
+}
+function wyckAtrMed(atrArr, i) {
+  const w = (atrArr || []).slice(Math.max(0, i - 49), i + 1).filter(v => v != null && v > 0).sort((x, y) => x - y);
+  return w.length ? w[Math.floor(w.length / 2)] : 0;
+}
+// Máquina de estados Wyckoff sobre candles fechados. opts: {entryMode:'C'|'D'|'CD', withOutcome, feePct, rr}
+// Retorna {setups, state} — state = retrato do range ativo no último candle.
+function wyckMachine(candles, opts) {
+  const o = Object.assign({ entryMode: 'D', withOutcome: true, feePct: 0.14, rr: 2 }, opts || {});
+  const n = candles.length;
+  const setups = [];
+  if (!candles || n < 120) return { setups, state: null };
+  const ind = extremeIndicators(candles);
+  const volRelAt = i => { const va = wyckVolAvg(candles, i, 20); return va > 0 ? (candles[i].volume || 0) / va : 0; };
+  let st = null; // estado do range ativo
+  const newRange = (side, climax) => ({
+    side, id: side + ':' + climax.idx, climaxIdx: climax.idx, climaxTime: climax.time,
+    climaxVolRel: climax.volRel, top: null, bot: null, arIdx: null, stIdx: null,
+    phase: 'A', events: [{ type: side === 'ACC' ? 'SC' : 'BC', idx: climax.idx, time: climax.time, price: side === 'ACC' ? candles[climax.idx].low : candles[climax.idx].high, volRel: climax.volRel }],
+    spring: null, sos: null, trigged: false, phaseEIdx: null, barsInPhase: 0, testCount: 0,
+    volDry: 0,
+  });
+  const ev = (type, i, price) => st.events.push({ type, idx: i, time: candles[i].time, price: +price.toFixed(2), volRel: +volRelAt(i).toFixed(2) });
+  const emitSetup = (kind, i, entry, stopRaw, targetRaw) => {
+    const dir = st.side === 'ACC' ? 'LONG' : 'SHORT';
+    const sign = dir === 'LONG' ? 1 : -1;
+    const atr = ind.atr[i] || entry * 0.01;
+    let stop = stopRaw;
+    const minRisk = 0.75 * atr;
+    if (Math.abs(entry - stop) < minRisk) stop = entry - sign * minRisk;
+    const height = Math.abs(st.top - st.bot);
+    let target = targetRaw;
+    if (target == null || Math.abs(target - entry) / Math.abs(entry - stop) < 1.5) {
+      const measured = dir === 'LONG' ? st.top + height : st.bot - height;
+      target = Math.abs(measured - entry) / Math.abs(entry - stop) >= 1.5 ? measured : entry + sign * (o.rr || 2) * Math.abs(entry - stop);
+    }
+    const setup = {
+      dir, side: st.side, kind, rangeId: st.id, confirmIdx: i, time: candles[i].time,
+      entry: +entry.toFixed(2), stop: +stop.toFixed(2), target: +target.toFixed(2),
+      rr: +((Math.abs(target - entry) / Math.abs(entry - stop)) || 0).toFixed(3),
+      top: st.top, bot: st.bot, height: +height.toFixed(2),
+      phase: st.phase, mode: kind, status: 'ATIVO', filled: true, fillIdx: i, triggerKind: kind,
+      events: st.events.map(e => e.type).join('>'),
+    };
+    if (o.withOutcome) {
+      const oc = wyckOutcome(candles, setup);
+      Object.assign(setup, oc);
+      setup.r = oc.exitPrice != null ? btiTradeR(setup, oc.exitPrice, o.feePct) : null;
+    }
+    setups.push(setup);
+    st.trigged = true;
+    return setup;
+  };
+  for (let i = 40; i < n; i++) {
+    const c = candles[i], atr = ind.atr[i] || 0;
+    if (!st) {
+      const sc = wyckClimaxAt(candles, ind, i, 'ACC');
+      if (sc) { st = newRange('ACC', sc); continue; }
+      const bc = wyckClimaxAt(candles, ind, i, 'DIST');
+      if (bc) { st = newRange('DIST', bc); continue; }
+      continue;
+    }
+    st.barsInPhase++;
+    const acc = st.side === 'ACC';
+    const heightNow = st.top != null && st.bot != null ? st.top - st.bot : null;
+    // timeouts de fase
+    if (st.phase === 'A' && st.arIdx != null && st.stIdx == null && i - st.arIdx > WYCK_CFG.phaseAMaxBars + WYCK_CFG.arWindow) { st = null; continue; }
+    if (st.phase === 'B' && st.barsInPhase > WYCK_CFG.phaseBMaxBars) { st = null; continue; }
+    if (st.phase === 'C' && !st.spring && st.barsInPhase > WYCK_CFG.phaseBMaxBars + WYCK_CFG.phaseCIdleBars) { st = null; continue; }
+    if (i - st.climaxIdx > WYCK_CFG.rangeMaxBars + 60) { st = null; continue; }
+    // AR: janela de 15 barras após o clímax define a borda oposta
+    if (st.arIdx == null) {
+      if (i - st.climaxIdx <= WYCK_CFG.arWindow) {
+        if (acc) { st.bot = candles[st.climaxIdx].low; st.top = Math.max(st.top || -Infinity, c.high); }
+        else { st.top = candles[st.climaxIdx].high; st.bot = Math.min(st.bot == null ? Infinity : st.bot, c.low); }
+        if (i - st.climaxIdx === WYCK_CFG.arWindow || i === n - 1) {
+          const leg = acc ? (Math.max.apply(null, candles.slice(Math.max(0, st.climaxIdx - 40), st.climaxIdx).map(k => k.high)) - st.bot)
+                          : (st.top - Math.min.apply(null, candles.slice(Math.max(0, st.climaxIdx - 40), st.climaxIdx).map(k => k.low)));
+          const retraced = acc ? st.top - st.bot : st.top - st.bot;
+          if (leg > 0 && retraced >= WYCK_CFG.arRetrace * leg) {
+            st.arIdx = i;
+            ev('AR', i, acc ? st.top : st.bot);
+          } else { st = null; continue; }
+        }
+        continue;
+      } else { st = null; continue; }
+    }
+    const H = heightNow;
+    // invalidação estrutural: fechamento além da borda do clímax por >1 ATR
+    if (acc && c.close < st.bot - 1.0 * atr && !st.spring) { st = null; continue; }
+    if (!acc && c.close > st.top + 1.0 * atr && !st.spring) { st = null; continue; }
+    // ST (fim da Fase A)
+    if (st.phase === 'A' && st.stIdx == null && st.arIdx != null) {
+      const nearBot = acc ? (c.low <= st.bot + WYCK_CFG.stNearEdgeAtr * atr && c.close >= st.bot - 0.25 * atr)
+                          : (c.high >= st.top - WYCK_CFG.stNearEdgeAtr * atr && c.close <= st.top + 0.25 * atr);
+      const deepBreak = acc ? c.close < st.bot - WYCK_CFG.stDeepBreakAtr * atr : c.close > st.top + WYCK_CFG.stDeepBreakAtr * atr;
+      if (nearBot && volRelAt(i) <= Math.max(1.5, WYCK_CFG.stVolVsClimax * st.climaxVolRel)) {
+        st.stIdx = i; st.phase = 'B'; st.barsInPhase = 0;
+        ev('ST', i, acc ? c.low : c.high);
+        continue;
+      }
+      if (deepBreak && i - st.arIdx > 3) { st = null; continue; }
+    }
+    // SPRING (ACC) / UTAD (DIST) — Fase C: penetração <=1 ATR, fecha de volta em <=3 barras
+    if ((st.phase === 'B' || st.phase === 'C') && !st.spring) {
+      const pen = acc ? st.bot - c.low : c.high - st.top;
+      if (pen > 0 && pen <= WYCK_CFG.breakMaxAtr * atr) {
+        // procura o fechamento de volta dentro de até springCloseBars
+        for (let j = i; j <= Math.min(n - 1, i + WYCK_CFG.springCloseBars); j++) {
+          const cj = candles[j];
+          const backIn = acc ? cj.close >= st.bot : cj.close <= st.top;
+          if (backIn) {
+            const vr = Math.max.apply(null, candles.slice(i, j + 1).map((k2, ix) => volRelAt(i + ix)));
+            const type = vr < 1.0 ? 1 : vr <= 1.5 ? 2 : 3;
+            st.spring = { idx: i, confirmIdx: j, extreme: acc ? Math.min.apply(null, candles.slice(i, j + 1).map(k2 => k2.low)) : Math.max.apply(null, candles.slice(i, j + 1).map(k2 => k2.high)), volRel: +vr.toFixed(2), type, tested: false, failed: false };
+            st.phase = 'C'; st.barsInPhase = 0;
+            ev(acc ? 'SPRING' : (i - st.climaxIdx >= 30 ? 'UTAD' : 'UT'), i, acc ? st.spring.extreme : st.spring.extreme);
+            // Tipo 1: entrada imediata no fechamento de volta (Fase C agressiva)
+            if (type === 1 && (o.entryMode === 'C' || o.entryMode === 'CD') && !st.trigged && j === i) {
+              emitSetup(acc ? 'SPRING_T1' : 'UTAD_T1', j, cj.close, acc ? st.spring.extreme - 0.25 * atr : st.spring.extreme + 0.25 * atr, null);
+            }
+            break;
+          }
+          const deeper = acc ? cj.low < st.bot - WYCK_CFG.breakMaxAtr * atr : cj.high > st.top + WYCK_CFG.breakMaxAtr * atr;
+          if (deeper) break;
+        }
+      }
+    }
+    // TESTE do Spring/UTAD (<=6 barras, sem undercut) — gatilho de Fase C
+    if (st.spring && !st.spring.tested && !st.spring.failed) {
+      const since = i - st.spring.confirmIdx;
+      const undercut = acc ? c.close < st.spring.extreme - WYCK_CFG.testUndercutAtr * atr : c.close > st.spring.extreme + WYCK_CFG.testUndercutAtr * atr;
+      if (undercut && since >= 1) { st.spring.failed = true; st.spring = null; if (st.phase === 'C') st.phase = 'B'; }
+      else if (since >= 1 && since <= WYCK_CFG.testWindowBars) {
+        const backToEdge = acc ? (c.low >= st.spring.extreme - 0.1 * atr && c.low <= st.bot + 0.75 * atr && c.close >= st.bot - 0.25 * atr)
+                               : (c.high <= st.spring.extreme + 0.1 * atr && c.high >= st.top - 0.75 * atr && c.close <= st.top + 0.25 * atr);
+        const volOk = volRelAt(i) < st.spring.volRel;
+        if (backToEdge && volOk) {
+          st.spring.tested = true;
+          ev(acc ? 'TEST' : 'UTEST', i, acc ? c.low : c.high);
+          if ((o.entryMode === 'C' || o.entryMode === 'CD') && !st.trigged) {
+            emitSetup(acc ? 'SPRING_TEST' : 'UTAD_TEST', i, c.close, acc ? st.spring.extreme - 0.25 * atr : st.spring.extreme + 0.25 * atr, null);
+          }
+        } else if (since > WYCK_CFG.testWindowBars) { st.spring = null; if (st.phase === 'C') st.phase = 'B'; }
+      }
+    }
+    // SOS / SOW — Fase D
+    if ((st.phase === 'C' || st.phase === 'B') && !st.sos) {
+      const vr = volRelAt(i), spreadA = atr > 0 ? (c.high - c.low) / atr : 0;
+      const sosNow = acc ? (c.close >= st.top && vr >= WYCK_CFG.sosVolRel && spreadA >= WYCK_CFG.sosSpreadAtr)
+                         : (c.close <= st.bot && vr >= WYCK_CFG.sosVolRel && spreadA >= WYCK_CFG.sosSpreadAtr);
+      if (sosNow) {
+        st.sos = { idx: i, volRel: vr };
+        st.phase = 'D'; st.barsInPhase = 0;
+        ev(acc ? 'SOS' : 'SOW', i, c.close);
+      }
+    }
+    // LPS / LPSY — gatilho de Fase D (evento registrado sempre; emissão 1x por range).
+    // Na Fase E o LPS é o reteste do creek após o JOC — continua sendo o gatilho D.
+    if (st.sos && (st.phase === 'D' || st.phase === 'E')) {
+      const vr = volRelAt(i);
+      if (acc) {
+        const holdZone = c.low >= st.top - WYCK_CFG.lpsHoldFrac * H && c.low > st.bot;
+        const volOk = vr <= 1.2 && (c.volume || 0) <= WYCK_CFG.lpsVolVsSos * (candles[st.sos.idx].volume || 0);
+        if (holdZone && volOk && c.close >= st.top - 0.1 * H && i > st.sos.idx && !st.lpsDone) {
+          st.lpsDone = true;
+          ev('LPS', i, c.low);
+          if (!st.trigged && (o.entryMode === 'D' || o.entryMode === 'CD')) emitSetup('LPS', i, c.close, c.low - 0.25 * atr, null);
+        }
+      } else {
+        if (st.lpsyHigh == null) st.lpsyHigh = -Infinity;
+        st.lpsyHigh = Math.max(st.lpsyHigh, c.high);
+        const spreadA = atr > 0 ? (c.high - c.low) / atr : 99;
+        const weakRally = st.lpsyHigh <= st.top - 0.25 * H && spreadA <= 1.1 && vr <= 1.2;
+        const rollOver = i > st.sos.idx && c.close <= st.bot + 0.5 * H && c.close < (candles[i - 1] ? candles[i - 1].close : c.close);
+        if (weakRally && rollOver && st.lpsyHigh > st.bot && !st.lpsDone) {
+          st.lpsDone = true;
+          ev('LPSY', i, c.high);
+          if (!st.trigged && (o.entryMode === 'D' || o.entryMode === 'CD')) emitSetup('LPSY', i, c.close, st.lpsyHigh + 0.25 * atr, null);
+        }
+      }
+    }
+    // Fase E: rompimento sustentado — nunca no próprio candle do SOS/SOW
+    // (o SOS por definição fecha além da borda; o JOC é a sustentação depois dele)
+    if ((st.phase === 'D' || st.phase === 'C') && (!st.sos || i > st.sos.idx)) {
+      const broke = acc ? c.close > st.top + 0.5 * atr : c.close < st.bot - 0.5 * atr;
+      if (broke) {
+        if (st.phaseEIdx == null) { st.phaseEIdx = i; ev(acc ? 'JOC' : 'ICE', i, c.close); }
+        st.phase = 'E';
+        if (i - st.phaseEIdx > WYCK_CFG.phaseEVisibleBars) { st = null; continue; }
+      }
+    }
+  }
+  const fin = st ? {
+    side: st.side, id: st.id, phase: st.phase, top: st.top, bot: st.bot,
+    height: st.top != null && st.bot != null ? +(st.top - st.bot).toFixed(2) : null,
+    climaxIdx: st.climaxIdx, climaxTime: st.climaxTime, bars: n - st.climaxIdx,
+    events: st.events, springType: st.spring ? st.spring.type : null,
+    springState: st.spring ? (st.spring.tested ? 'testado' : st.spring.failed ? 'falhou' : 'aguarda teste') : null,
+    trigged: st.trigged,
+  } : null;
+  return { setups, state: fin };
+}
+function wyckOutcome(candles, setup) {
+  const long = setup.dir === 'LONG';
+  const riskF = Math.abs(setup.entry - setup.stop) || 1;
+  let maeR = 0, mfeR = 0;
+  for (let j = setup.fillIdx + 1; j < candles.length; j++) {
+    const k = candles[j];
+    if (long) { maeR = Math.max(maeR, (setup.entry - k.low) / riskF); mfeR = Math.max(mfeR, (k.high - setup.entry) / riskF); }
+    else { maeR = Math.max(maeR, (k.high - setup.entry) / riskF); mfeR = Math.max(mfeR, (setup.entry - k.low) / riskF); }
+    const slHit = long ? k.low <= setup.stop : k.high >= setup.stop;
+    const tpHit = long ? k.high >= setup.target : k.low <= setup.target;
+    if (slHit) return { status: 'PREJUIZO', exitPrice: setup.stop, exitTime: k.time, exitIdx: j, maeR: +maeR.toFixed(4), mfeR: +mfeR.toFixed(4) };
+    if (tpHit) return { status: 'LUCRO', exitPrice: setup.target, exitTime: k.time, exitIdx: j, maeR: +maeR.toFixed(4), mfeR: +mfeR.toFixed(4) };
+  }
+  return { status: 'ATIVO', exitPrice: null, exitTime: null, exitIdx: candles.length - 1, maeR: +maeR.toFixed(4), mfeR: +mfeR.toFixed(4) };
+}
+function wyckBacktest(candles, opts) {
+  const m = wyckMachine(candles, opts || {});
+  const closed = m.setups.filter(s2 => s2.status === 'LUCRO' || s2.status === 'PREJUIZO');
+  const byDir = {}, byKind = {};
+  ['LONG', 'SHORT'].forEach(d => { byDir[d] = btiMetrics(closed.filter(t => t.dir === d)); });
+  [...new Set(closed.map(t => t.kind))].forEach(k => { byKind[k] = btiMetrics(closed.filter(t => t.kind === k)); });
+  const half = Math.floor(closed.length / 2);
+  return {
+    setups: m.setups.length, trades: closed.length, metrics: btiMetrics(closed),
+    byDir, byKind, firstHalf: btiMetrics(closed.slice(0, half)), secondHalf: btiMetrics(closed.slice(half)),
+    detail: closed.slice(-60).map(t => ({
+      time: new Date(t.time).toISOString(), dir: t.dir, kind: t.kind, entry: t.entry, stop: t.stop, target: t.target,
+      rr: t.rr, outcome: t.status, r: t.r, maeR: t.maeR, mfeR: t.mfeR,
+    })),
+  };
+}
+// Comparador de modos de entrada: C (Spring/UTAD testado) × D (LPS/LPSY) × CD.
+function wyckCompare(candles, opts) {
+  const out = {};
+  ['C', 'D', 'CD'].forEach(m => {
+    const bt = wyckBacktest(candles, Object.assign({}, opts || {}, { entryMode: m }));
+    out[m] = { setups: bt.setups, trades: bt.trades, metrics: bt.metrics, byKind: bt.byKind, secondHalf: bt.secondHalf };
+  });
+  return out;
+}
+// Leitura do Composite Man (narrativa causal do estado atual).
+function wyckNarrative(state, price) {
+  if (!state) return 'Sem trading range Wyckoff ativo no histórico recente. O Composite Man não está trabalhando numa causa agora — sem causa construída, não há efeito para operar. Aguarde um clímax (volume extremo + spread largo) após uma pernada.';
+  const acc = state.side === 'ACC';
+  const nome = acc ? 'acumulação' : 'distribuição';
+  const evNames = state.events.map(e => e.type).join(' → ');
+  let txt = `Trading range de ${nome} ativo (topo $${fmtNum(state.top)} · fundo $${fmtNum(state.bot)} · causa de ${state.bars} barras). Sequência até aqui: ${evNames}. `;
+  const phaseTxt = {
+    A: acc ? 'Fase A — a queda foi estancada pelo clímax de vendas; o Composite Man absorveu o pânico. Nada a operar ainda: os limites só acabaram de aparecer.'
+          : 'Fase A — a alta foi estancada pelo clímax de compras; o Composite Man vendeu para o público eufórico. Nada a operar ainda.',
+    B: acc ? 'Fase B — construindo a causa: o preço oscila no range enquanto o volume dos testes no fundo seca (esforço sem resultado em queda = oferta esgotando).'
+          : 'Fase B — construindo a causa: o preço oscila no range; upthrusts acima do topo são vendidos na hora. Observe o volume dos testes secando.',
+    C: (state.springState === 'aguarda teste')
+          ? 'Fase C — teste final da oferta (Spring/UTAD): a quebra falsa coletou os stops. A entrada só vale se o teste segurar com volume menor.'
+          : 'Fase C — o teste final confirmou que não há oferta/demanda restante contra a direção da causa. Risco menor, stop óbvio além do extremo.',
+    D: acc ? 'Fase D — a demanda assumiu (SOS): o preço sobe ao creek com volume. A melhor entrada é o LPS, o retorno ao antigo topo como suporte.'
+          : 'Fase D — a oferta assumiu (SOW): o gelo rompeu com volume. Entradas curtas em rallies fracos (LPSY), parando acima do topo do rally.',
+    E: acc ? 'Fase E — markup: o preço deixou o range e o Composite Man marca o preço para cima. Pullbacks que seguram acima do topo são continuação.'
+          : 'Fase E — markdown: o gelo rompeu e a oferta controla. Rallies fracos até o gelo são continuação da distribuição.',
+  };
+  txt += phaseTxt[state.phase] || '';
+  if (state.springType) txt += ` Spring/UTAD tipo ${state.springType} por volume.`;
+  return txt;
+}
+function fmtNum(v) { return v == null ? '—' : Math.round(v).toLocaleString('pt-BR'); }
+
 // Exporta para testes em Node (inofensivo no navegador).
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
@@ -1708,5 +2029,6 @@ if (typeof module !== 'undefined' && module.exports) {
     btiTrendSeries, btiAggregateCandles, btiRegime, btiScoreSetup, btiPlan,
     btiSetupOutcome, btiTradeR, btiFindSetups, btiMetrics, btiBacktest, btiCompareTiming,
     srPivots, srEpisodes, srBuildZones, srVolumeProfile, srMtfZones, srConfluence2, srTargetZone2, srEqualExtremes, srCompareSystems,
+    WYCK_CFG, wyckMachine, wyckBacktest, wyckCompare, wyckNarrative, wyckClimaxAt,
   };
 }

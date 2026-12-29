@@ -373,3 +373,74 @@ causal da anti-repetição (toggle do cooldown liga/desliga a repetição 63797�
   parâmetros iniciais calibráveis pelo comparador A→D ao vivo.
 - O ciclo legado "Colheitadeira" (UI oculta) mantém o motor antigo internamente; tudo que o
   usuário vê e opera usa o motor v2.
+
+---
+
+## 12. Wyckoff — nova camada de leitura do Composite Man (v25)
+
+### 12.1 O que é
+
+Camada nova e independente sobre os mesmos candles 1h **fechados** da Binance: uma máquina
+de estados que lê trading ranges nos termos do método de Wyckoff — oferta/demanda, causa×efeito
+(a altura do range projeta o movimento) e esforço×resultado (volume contra spread). O painel
+mostra, em linguagem direta, o que o "Composite Man" está fazendo: fase A–E da acumulação ou
+da distribuição onde o preço está agora.
+
+Sequência implementada (causal — evento só existe depois do candle que o confirma):
+
+- **Acumulação:** PS → **SC** (clímax de vendas) → **AR** (rally automático define o topo) →
+  **ST** (secondary test) → Fase B (testes com volume secando) → **Spring** (fura o fundo e
+  fecha de volta) → **Teste** → **SOS** (sinal de força) → **LPS** (último ponto de suporte) →
+  **JOC** (salto sobre o creek, Fase E).
+- **Distribuição (espelho):** PSY → **BC** → **AR** → **ST** → **UTAD** → **Teste** → **SOW** →
+  **LPSY** → **ICE** (rompimento do gelo, Fase E).
+
+Clímax exige spread ≥1,8×ATR(14), volume ≥2,5× a média de 20, fechamento longe da mínima
+(≥30% acima dela na acumulação), pernada prévia ≥3×ATR em 40 barras e proximidade do extremo
+recente — esforço extremo com resultado. O Spring/UTAD penetra no máximo 1×ATR e fecha de
+volta dentro do range; o teste válido ocorre em até 6 barras, sem nova penetração profunda
+e com volume menor que o do Spring. SOS/SOW exigem fechamento além da borda com volume
+≥1,3× e spread ≥1×ATR (proxy causal de "fechamento em base diária" adaptado ao 1h).
+
+### 12.2 Entradas: Fase C × Fase D (comparadas, não misturadas)
+
+- **Modo C:** entrada no **teste bem-sucedido do Spring/UTAD** (ou imediata no Spring tipo 1 —
+  volume abaixo da média). É a entrada de maior risco/retorno do método.
+- **Modo D:** entrada no **LPS/LPSY** após o SOS/SOW — confirmação maior, entrada mais cara.
+- **Modo CD:** o primeiro dos dois gatilhos vence (um setup por range).
+
+Parâmetros de plano: stop além da mínima do Spring / máxima do UTAD / mínima do LPS /
+máxima do rally LPSY, com amortecedor de 0,25×ATR e risco mínimo de 0,75×ATR; alvo = movimento
+medido (borda oposta ± altura do range), com fallback de 2R se a relação risco/retorno ficar
+abaixo de 1,5. **Fase A nunca gera entrada** — é só contexto, como manda o método. No gráfico,
+as bordas do range aparecem tracejadas (âmbar acumulação, roxo distribuição), os eventos do
+range ativo são marcados por nome, e a linha **amarela de entrada só aparece com setup ATIVO**
+(após o gatilho confirmado) — nunca na Fase A/B.
+
+### 12.3 Comparador e honestidade de dados
+
+O painel traz o comparador **C → D → CD** sobre o mesmo histórico (ops, PF, expectancy em R,
+MAE médio), junto à linha `Wyckoff C→D→CD` nos resultados do sistema. Os três modos rodam a
+mesma máquina causal com custos de 0,14% por operação; nenhum número é afirmado sem o
+histórico carregado no navegador do usuário (este ambiente não alcança a Binance).
+
+### 12.4 Evidências executadas
+
+Duas suítes novas, ambas verdes junto das 14 anteriores:
+
+- `tests/test_wyckoff.js` (22 verificações): fixtures sintéticas completas de acumulação e
+  distribuição (SC/BC→AR→ST→Spring/UTAD→Teste→SOS/SOW→LPS/LPSY→markup/markdown), planos
+  coerentes por modo, causalidade por prefixo (nenhum evento/setup do futuro), zero setups sem
+  clímax, backtest e comparador.
+- `tests/test_wyckoff_app.js` (15 verificações): simulação de navegador com init real —
+  painel (fase, narrativa, cadeia de eventos, comparador), bordas e marcadores no gráfico,
+  regra da linha amarela e clique real dos botões C/D/CD trocando o gatilho SPRING_TEST→LPS.
+
+### 12.5 Limitações conhecidas
+
+- Um setup por range (anti-repetição estrutural); retestes múltiplos na Fase C são ignorados
+  após o primeiro gatilho — deliberação de disciplina, revisável pelo comparador.
+- O "fechamento em base diária" do SOS clássico é aproximado por fechamento 1h além da borda
+  com volume/spread — proxy documentado, não certeza.
+- Ranges que expiram (Fase B > 160 barras, range > 240, sem AR/ST dentro das janelas) são
+  descartados silenciosamente: o método só opera causa confirmada.
