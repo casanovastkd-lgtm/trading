@@ -6,19 +6,17 @@
   <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate" />
   <meta http-equiv="Pragma" content="no-cache" />
   <meta http-equiv="Expires" content="0" />
-  <title>Wyckoff Hunter AI · BTC/USDT Perp — Spring Hunter + Radar 15 TFs</title>
-  <meta name="description" content="Caçador de Extremos: BTC/USDT perpétuo 1h. O Extremômetro multi-indicador (RSI + Bollinger/z + stretch vs EMA20 + pernada + clímax + MACD + volume) detecta sobrecompra/sobrevenda extrema no fechamento e arma a reversão com escada, disjuntor e guardas. SMC visual de apoio, dados ao vivo da Binance, sem IA." />
+  <title>Wyckoff Hunter AI · BTC/USDT — Spring Hunter + Radar 15 TFs + Spring Ops</title>
+  <meta name="description" content="WYCKOFF HUNTER AI: motor causal de estrutura de Wyckoff (acumulação/distribuição, fases A–E, Springs/UTADs) para BTC/USDT em 15 timeframes. Spring Hunter com ciclo de vida, qualidade causal e planos TP1/TP2/TP3 com sizing; Spring Ops ao vivo; radar MTF e contexto de liquidez. Decisões somente sobre velas fechadas; análise e paper trading, sem ordens automáticas." />
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://unpkg.com https://cdnjs.cloudflare.com; style-src 'self' https://fonts.googleapis.com 'unsafe-inline'; font-src https://fonts.gstatic.com; connect-src https://fapi.binance.com https://api.binance.com https://data-api.binance.vision wss://fstream.binance.com wss://stream.binance.com; img-src 'self' data:; object-src 'none'; base-uri 'self'" />
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230b0e11'/%3E%3Crect x='13' y='24' width='11' height='24' rx='2' fill='%230ecb81'/%3E%3Crect x='40' y='16' width='11' height='22' rx='2' fill='%23f6465d'/%3E%3C/svg%3E" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="styles.css" />
+  <link rel="stylesheet" href="styles.css?v=29" />
 </head>
 <body>
-  <noscript><div style="padding:16px;margin:16px;background:#3a2b00;border:1px solid #F0B90B;border-radius:8px;color:#ffd75e;font-family:system-ui,sans-serif">🎯 O Caçador de Extremos precisa de JavaScript para buscar os dados da Binance e avaliar o Extremômetro. Ative o JavaScript e recarregue a página.</div></noscript>
-  <div class="glow glow-a"></div>
-  <div class="glow glow-b"></div>
+  <noscript><div style="padding:16px;margin:16px;background:#3a2b00;border:1px solid #F0B90B;border-radius:8px;color:#ffd75e;font-family:system-ui,sans-serif">🎯 O Wyckoff Hunter AI precisa de JavaScript para buscar os dados da Binance e analisar a estrutura de Wyckoff. Ative o JavaScript e recarregue a página.</div></noscript>
 
   <!-- ============ TOPO ============ -->
   <header class="topbar">
@@ -35,8 +33,8 @@
         </svg>
       </div>
       <div>
-        <div class="brand-name">WYCKOFF <span>HUNTER AI</span> <span class="brand-ver">v28</span></div>
-        <div class="brand-sub">SPRING HUNTER · RADAR WYCKOFF 15 TFs · LIQUIDEZ · BTC PERP</div>
+        <div class="brand-name">WYCKOFF <span>HUNTER AI</span> <span class="brand-ver">v29</span></div>
+        <div class="brand-sub">SPRING HUNTER · RADAR WYCKOFF 15 TFs · SPRING OPS · LIQUIDEZ</div>
       </div>
     </div>
 
@@ -51,7 +49,7 @@
 
       <div class="clockbox">
         <div id="clock" class="mono">--:--:--</div>
-        <div class="clock-sub">Brasília · fecha 1h (decisão) em <span id="countdown" class="mono">--:--</span> · <span id="btiUpdated">—</span></div>
+        <div class="clock-sub">Brasília · fecha o TF em tela em <span id="countdown" class="mono">--:--</span></div>
       </div>
 
       <div class="conn"><span id="connDot" class="dot ok"></span><span id="connTxt">Binance</span></div>
@@ -60,7 +58,7 @@
 
   <!-- ============ TOOLBAR ============ -->
   <div class="toolbar card">
-    <div class="tf-group" id="tfGroup">
+    <div class="tf-group">
       <button class="tf-btn" data-tf="1m">1m</button>
       <button class="tf-btn" data-tf="3m">3m</button>
       <button class="tf-btn" data-tf="5m">5m</button>
@@ -81,27 +79,15 @@
     <div class="sep"></div>
 
     <div class="ov-group">
-      <label class="pill-toggle"><input type="checkbox" id="ovOB" checked /><span>Order Blocks</span></label>
-      <label class="pill-toggle"><input type="checkbox" id="ovFVG" checked /><span>FVG</span></label>
-      <label class="pill-toggle"><input type="checkbox" id="ovLiq" checked /><span>Liquidez</span></label>
-      <label class="pill-toggle"><input type="checkbox" id="ovBOS" checked /><span>BOS/CHoCH</span></label>
-      <label class="pill-toggle"><input type="checkbox" id="ovEMA" checked /><span>EMA50</span></label>
-      <label class="pill-toggle"><input type="checkbox" id="ovVWAP" checked /><span>VWAP</span></label>
-      <label class="pill-toggle"><input type="checkbox" id="ovBB" checked /><span>Bollinger 2.6σ</span></label>
-      <label class="pill-toggle"><input type="checkbox" id="ovEMA20" checked /><span>EMA20</span></label>
-      <label class="pill-toggle"><input type="checkbox" id="ovSR" checked /><span>Sup./Resist.</span></label>
       <label class="pill-toggle"><input type="checkbox" id="ovWyck" checked /><span>Wyckoff</span></label>
       <label class="pill-toggle"><input type="checkbox" id="ovSprings" checked /><span>Springs ao vivo</span></label>
-      <label class="pill-toggle"><input type="checkbox" id="ovFlush" checked /><span>Entradas S/R</span></label>
+      <label class="pill-toggle"><input type="checkbox" id="ovEMA20" checked /><span>EMA20</span></label>
     </div>
 
     <div class="sep"></div>
 
-    <button id="alertsBtn" class="btn-ghost" title="Avisar (toast + notificação + som) quando a Colheitadeira agir">🔔 Alertas</button>
-    <label class="cycle-input" title="Margem total do ciclo da Colheitadeira (alavancagem 5x isolada)">🚜 Ciclo
-      <input id="cycleMargin" type="number" value="200" min="20" step="10" /> USDT</label>
-    <span id="auditorPill" class="auditor-pill">🎯 EXTREMOS · INICIANDO…</span>
-    <button id="refreshBtn" class="btn-ghost" title="Atualizar agora (o auditor já trabalha sozinho)">⟳ Atualizar</button>
+    <button id="alertsBtn" class="btn-ghost" title="Avisar (toast + notificação + som) quando um Spring/UTAD novo for confirmado">🔔 Alertas</button>
+    <button id="refreshBtn" class="btn-ghost" title="Atualizar agora (a vigília já trabalha sozinha)">⟳ Atualizar</button>
   </div>
   <div id="status" class="status"></div>
 
@@ -111,11 +97,10 @@
       <div class="card chart-card" id="chartCard">
         <div class="chart-head">
           <div>
-            <div id="chartTitle" class="chart-title">BTC/USDT · 1h</div>
-            <div id="chartCall" class="chart-call mono">🛡️ Auditor iniciando…</div>
+            <div class="chart-title">BTC/USDT · TF em tela</div>
+            <div id="chartCall" class="chart-call mono">🧭 Wyckoff Hunter iniciando…</div>
           </div>
           <div class="chart-head-right">
-            <div id="ohlcLegend" class="ohlc mono"></div>
             <div id="springWatch" class="spring-watch" hidden></div>
             <button id="expandBtn" class="btn-mini" title="Expandir o gráfico em tela cheia (ou dois cliques no gráfico)">⛶ Expandir</button>
           </div>
@@ -123,52 +108,11 @@
         <div id="chart"></div>
         <div id="chartMsg" class="chart-msg" hidden></div>
       </div>
-
-      <div class="tiles">
-        <div class="tile card"><div class="label">Estrutura</div><span id="tTrend" class="badge badge-range">—</span></div>
-        <div class="tile card">
-          <div class="label">RSI (14)</div>
-          <div id="tRsi" class="tile-val mono">—</div>
-          <div class="mini-bar"><i id="rsiBar"></i></div>
-        </div>
-        <div class="tile card"><div class="label">EMA50</div><div id="tEma" class="tile-val mono">—</div><div id="tEmaDist" class="tile-sub mono">—</div></div>
-        <div class="tile card"><div class="label">ATR (14)</div><div id="tAtr" class="tile-val mono">—</div><div id="tAtrPct" class="tile-sub mono">—</div></div>
-        <div class="tile card"><div class="label">MACD</div><div id="tMacd" class="tile-val mono">—</div><div id="tMacdSub" class="tile-sub">—</div></div>
-        <div class="tile card"><div class="label">VWAP (dia)</div><div id="tVwap" class="tile-val mono">—</div><div id="tVwapDist" class="tile-sub mono">—</div></div>
-      </div>
     </section>
 
     <aside class="side">
-      <div class="card bti-market">
-        <div class="label">Status do mercado · BTCUSDT perp (Binance)</div>
-        <div class="bti-mkt-grid mono">
-          <div><span>Preço</span><b id="btiPrice">—</b></div>
-          <div><span>Variação 24h</span><b id="btiChg">—</b></div>
-          <div><span>Regime 1h</span><b id="btiRegime">—</b></div>
-          <div><span>Tendência</span><b id="btiTrend">—</b></div>
-          <div><span>Volatilidade</span><b id="btiVol">—</b></div>
-          <div><span>Conexão</span><b id="btiConn">REST</b></div>
-        </div>
-      </div>
-
-      <div class="card bti-opp">
-        <div class="label">Oportunidade atual</div>
-        <div id="btiOppState" class="bti-opp-state">AGUARDANDO OPORTUNIDADE — NÃO OPERAR</div>
-        <div id="btiOppSub" class="muted">Avaliando confluência no fechamento do 1h…</div>
-        <div id="btiPipe" class="bti-pipe"></div>
-        <div class="score-track"><div id="btiScoreFill" class="score-fill"></div></div>
-        <div class="bti-plan mono">
-          <div><span>Score de confluência</span><b id="btiScore">—</b></div>
-          <div><span>Entrada (planejada)</span><b id="btiEntry" class="bti-yellow">—</b></div>
-          <div><span>Stop-loss</span><b id="btiStop" class="bti-red">—</b></div>
-          <div><span>Take-profit</span><b id="btiTarget" class="bti-green">—</b></div>
-          <div><span>Risco/retorno</span><b id="btiRR">—</b></div>
-          <div><span>Validade</span><b id="btiValid">—</b></div>
-        </div>
-      </div>
-
       <div class="card wyck-card">
-        <div class="label">Wyckoff · Composite Man (1h fechado)</div>
+        <div class="label">Wyckoff · Composite Man (TF em tela · velas fechadas)</div>
         <div class="wy-badges">
           <span id="wySide" class="wy-badge wy-side">—</span>
           <span id="wyPhase" class="wy-badge wy-phase-a">SEM RANGE</span>
@@ -178,8 +122,8 @@
             <button class="btn-mini" id="wyModeCD" title="Primeiro gatilho (C ou D)">CD</button>
           </span>
         </div>
-        <div id="wyNarrative" class="wy-narrative">Aguardando histórico 1h…</div>
-        <div class="bti-plan mono wy-range">
+        <div id="wyNarrative" class="wy-narrative">Aguardando histórico do TF em tela…</div>
+        <div class="wy-plan-grid mono wy-range">
           <div><span>Topo do range</span><b id="wyTop">—</b></div>
           <div><span>Fundo do range</span><b id="wyBot">—</b></div>
           <div><span>Causa (altura)</span><b id="wyHeight">—</b></div>
@@ -188,24 +132,28 @@
           <div><span>Evento recente</span><b id="wyLastEv">—</b></div>
         </div>
         <div id="wyEvents" class="wy-events mono">—</div>
-        <div class="bti-plan mono wy-plan">
+        <div class="wy-plan-grid mono wy-plan">
           <div><span>Setup Wyckoff</span><b id="wyKind">—</b></div>
-          <div><span>Entrada</span><b id="wyEntry" class="bti-yellow">—</b></div>
-          <div><span>Stop-loss</span><b id="wyStop" class="bti-red">—</b></div>
-          <div><span>Take-profit</span><b id="wyTarget" class="bti-green">—</b></div>
+          <div><span>Entrada</span><b id="wyEntry" class="wy-yellow">—</b></div>
+          <div><span>Stop-loss</span><b id="wyStop" class="wy-red">—</b></div>
+          <div><span>Take-profit</span><b id="wyTarget" class="wy-green">—</b></div>
           <div><span>Risco/retorno</span><b id="wyRR">—</b></div>
           <div><span>Estado</span><b id="wyStatus">—</b></div>
         </div>
-        <div id="wyCompare" class="muted wy-compare">Comparador C/D/CD: calculando…</div>
+        <div id="wyCompare" class="muted wy-compare">Comparador C/D/CD: calculando sobre o histórico do TF…</div>
       </div>
 
       <div class="card wyck-card">
-        <div class="label">Spring Hunter · caça a Springs/UTADs (estrutura 1h)</div>
+        <div class="label">Spring Hunter · caça a Springs/UTADs (TF em tela · velas fechadas)</div>
         <div id="wyHunterStatus" class="wy-hunter-status wy-hs-none">SEM SETUP OPERACIONAL</div>
         <div id="wyLifeSteps" class="wy-life-steps"></div>
         <div id="wyMods"></div>
         <ul id="wyJustify" class="reasons"></ul>
         <div id="wyInvalidate" class="wy-invalidate"></div>
+        <div class="risk-inputs">
+          <label>Banca (USDT)<input id="balance" type="number" value="1000" min="10" step="50" /></label>
+          <label>Risco por trade (%)<input id="riskPct" type="number" value="1" min="0.1" max="10" step="0.1" /></label>
+        </div>
         <div id="wySizing" class="wy-sizing mono"></div>
         <div class="wy-webhook-row">
           <input id="wyWebhook" type="url" placeholder="Webhook p/ sua ponte (Telegram/n8n) — opcional" />
@@ -239,122 +187,27 @@
 
       <div class="card">
         <div class="label">Liquidez &amp; fluxo (dados observados · Binance pública)</div>
-        <div class="bti-plan mono">
+        <div class="wy-plan-grid mono">
           <div><span>Open Interest</span><b id="liqOi">—</b></div>
           <div><span>Funding (8h)</span><b id="liqFunding">—</b></div>
           <div><span>Long/Short (contas)</span><b id="liqLs">—</b></div>
-          <div><span>CVD taker (1h × 100 barras)</span><b id="liqCvd">—</b></div>
+          <div><span>CVD taker (TF em tela × 100 barras)</span><b id="liqCvd">—</b></div>
           <div><span>Liquidações 15m (stream)</span><b id="liqForce">—</b></div>
           <div><span>Livro de ordens (±0,5%)</span><b id="liqDepth">—</b></div>
         </div>
         <div class="muted wy-note">OI, funding e L/S são dados diretos; o CVD é o fluxo taker agregado das velas; liquidações vêm do stream público de force orders. Qualquer leitura sobre “instituições” é inferência do modelo — não fato observado.</div>
         <button class="btn-mini" id="liqRefreshBtn">⟳ Atualizar liquidez</button>
       </div>
-
-      <div class="card">
-        <h3>Confluência</h3>
-        <div id="btiTfAlign" class="bti-tfalign mono">1D — · 4H — · 1H —</div>
-        <ul id="btiPros" class="reasons"></ul>
-        <ul id="btiCons" class="reasons"></ul>
-        <div id="btiBlockers" class="bti-blockers"></div>
-      </div>
-
-      <div class="card">
-        <h3>Resultados do sistema (backtest 1h)</h3>
-        <div id="btiStats" class="muted">Calculando sobre o histórico da Binance…</div>
-        <div id="btiCalib" class="muted"></div>
-      </div>
-
-      <div class="card bti-history-card">
-        <h3>Histórico operacional (paper trading)</h3>
-        <div class="bti-hist-filters" id="btiHistFilters">
-          <button class="btn-mini on" data-f="ALL">Todas</button>
-          <button class="btn-mini" data-f="LONG">LONG</button>
-          <button class="btn-mini" data-f="SHORT">SHORT</button>
-          <button class="btn-mini" data-f="EM_FORMACAO">Em formação</button>
-          <button class="btn-mini" data-f="LUCRO">Vencedoras</button>
-          <button class="btn-mini" data-f="PREJUIZO">Perdedoras</button>
-          <button class="btn-mini" data-f="CANCELADO">Canceladas</button>
-          <button class="btn-mini" data-f="REJEITADO">Rejeitadas</button>
-        </div>
-        <div id="btiHistStats" class="muted"></div>
-        <div class="bti-hist-wrap">
-          <table class="bti-hist">
-            <thead><tr><th>Data</th><th>Dir</th><th>Entrada</th><th>Stop</th><th>Alvo</th><th>Score</th><th>Regime</th><th>Estado</th><th>Motivo</th></tr></thead>
-            <tbody id="btiHistBody"></tbody>
-          </table>
-        </div>
-        <div id="btiHistEmpty" class="muted">Nenhum registro ainda. Validados, cancelados e rejeitados ficam registrados aqui.</div>
-      </div>
-
-      <div class="card decision-card" id="decisionCard">
-        <div class="label" style="margin-bottom:8px">🎯 CAÇADOR DE EXTREMOS · reversão contra o movimento (BTC perp 1h)</div>
-        <div class="muted">Extremômetro multi-indicador (RSI + Bollinger/z + stretch vs EMA20 + pernada + clímax + MACD + volume): sobrecompra extrema → VENDA 📸 · sobrevenda extrema → COMPRA, só no fechamento do candle 1h.</div>
-      </div>
-
-      <div class="card verdict-card" id="verdictCard">
-        <div class="verdict-top">
-          <div>
-            <div class="label">Extremômetro · sobrecompra/sobrevenda (1h)</div>
-            <div id="verdictState" class="verdict-state">AGUARDAR</div>
-            <div id="verdictSub" class="verdict-sub">Aguardando análise…</div>
-          </div>
-          <div class="score-box">
-            <div id="scoreGrade" class="score-grade">—</div>
-            <div class="score-num mono"><span id="scoreNum">–</span><small>/100</small></div>
-          </div>
-        </div>
-        <div class="score-track"><div id="scoreBarFill" class="score-fill"></div></div>
-        <ul id="scoreReasons" class="reasons"></ul>
-      </div>
-
-      <div id="boleta"></div>
-
-      <div class="card">
-        <h3>Confluência multi-timeframe</h3>
-        <div id="multiBody"><div class="muted">Carregando…</div></div>
-      </div>
-
-      <div class="card">
-        <h3>Estruturas &amp; liquidez próximas</h3>
-        <div id="structList"><div class="muted">Carregando…</div></div>
-      </div>
-
-      <div class="card">
-        <h3>🧮 Calculadora de risco</h3>
-        <div class="risk-inputs">
-          <label>Banca (USDT)<input id="balance" type="number" value="1000" min="10" step="50" /></label>
-          <label>Risco por trade (%)<input id="riskPct" type="number" value="1" min="0.1" max="10" step="0.1" /></label>
-        </div>
-        <div id="riskNote" class="risk-note"></div>
-        <div class="risk-grid">
-          <div class="metric"><div class="label">Risco (USDT)</div><div id="rkRisk" class="value mono">—</div></div>
-          <div class="metric"><div class="label" id="rkSizeLabel">Tamanho</div><div id="rkSize" class="value mono">—</div></div>
-          <div class="metric"><div class="label">Notional (USDT)</div><div id="rkNotional" class="value mono">—</div></div>
-          <div class="metric"><div class="label">Alavancagem</div><div id="rkLev" class="value mono">—</div></div>
-          <div class="metric"><div class="label">Margem (USDT)</div><div id="rkMargin" class="value mono">—</div></div>
-          <div class="metric"><div class="label">Liquidação ≈</div><div id="rkLiq" class="value mono">—</div></div>
-        </div>
-      </div>
-
-      <div class="card">
-        <div class="jr-head">
-          <h3>📒 Operações reversas (extremos)</h3>
-          <span><button id="jrExport" class="btn-mini" title="Baixar o diário de ciclos em CSV">⬇ CSV</button> <button id="jrClear" class="btn-mini">Limpar</button></span>
-        </div>
-        <div id="jrStats" class="jr-stats"></div>
-        <div id="jrList"><div class="muted">Carregando o diário de operações reversas…</div></div>
-      </div>
     </aside>
   </main>
 
   <footer class="footer">
-    ⚠️ BTC Trade Intelligence: ferramenta educacional de análise sobre dados públicos da Binance — não executa ordens, não usa chaves privadas e não é recomendação financeira. Sinais só são exibidos com score ≥75 e R:R ≥1,5, sem bloqueios; na ausência deles, o estado correto é AGUARDANDO.
+    ⚠️ WYCKOFF HUNTER AI: ferramenta educacional de análise sobre dados públicos da Binance — não executa ordens, não usa chaves privadas e não é recomendação financeira. Decisões somente sobre velas fechadas do TF em tela; modalidade A é preliminar (risco alto). Na ausência de estrutura com qualidade, o estado correto é SEM SETUP OPERACIONAL.
   </footer>
 
   <div id="toasts" class="toasts"></div>
 
-  <script src="engine.js?v=28"></script>
-  <script src="app.js?v=28"></script>
+  <script src="engine.js?v=29"></script>
+  <script src="app.js?v=29"></script>
 </body>
 </html>

@@ -590,3 +590,27 @@ Duas suítes novas verdes junto das 17 anteriores (19 arquivos):
   por TF está no overlay do gráfico daquele TF.
 - REACC/REDIST exigem o range anterior resolvido na mesma série carregada (500–1000
   candles/TF): estruturas ancestrais fora da janela são classificadas como BASE.
+
+## 15. v29 — Limpeza total: só Wyckoff Hunter + Spring Ops
+
+Removidos todos os remanescentes do app antigo (Caçador de Extremos/Colheitadeira,
+camada BTI de score/setup, SMC visual e S/R v2). O app passa a ter um único núcleo:
+
+- **engine.js (2570 → 1015 linhas)**: restam fetch de dados, EMA20/ATR14
+  (`wyckIndicators`, mesma matemática do antigo `extremeIndicators`), a máquina causal
+  Wyckoff, o Spring Hunter, o Spring Ops, o radar MTF e os parsers de liquidez.
+  `btiRegime/btiTradeR/btiMetrics` foram mantidos apenas como matemática interna
+  renomeada (`wyckRegime/wyckTradeR/wyckMetrics`) porque o núcleo Wyckoff os reutiliza.
+  Apagados: SMC (swing/FVG/OB/liquidez/estrutura), RSI/MACD/VWAP/Bollinger,
+  `analyze`, Colheitadeira, Flush, Extremômetro, topo, S/R v1+v2 e todo o BTI.
+- **app.js (2317 → 944 linhas)**: o motor roda sobre as velas FECHADAS do TF em tela
+  (15 TFs), com stream de klines do TF para a vigia de Spring em formação e recarga no
+  fechamento. Apagados: pipeline BTI, veredito/auditor/boleta/estrutura/risco/diário,
+  canvas de overlay e séries RSI/MACD. Sem S/R, o TP1 do plano usa a borda oposta do
+  range (fallback estrutural já existente no `wyckLevels`).
+- **index.html/styles.css**: só header+gráfico+Wyckoff+Hunter+Radar+SpringOps+Liquidez;
+  classes utilitárias `bti-*` renomeadas para `wy-*`.
+- **Testes**: 13 arquivos legados e o CLI `backtest.js` do Caçador de Extremos apagados
+  (também removido do CI). Restam 6 suítes — `test_wyckoff`, `test_hunter`,
+  `test_springops` e seus espelhos de app — todas verdes, com comportamento idêntico
+  ao da v28 (fixtures e asserções inalteradas).
