@@ -419,3 +419,4 @@ body.chart-focus #chart { height: calc(100vh - 310px); min-height: 420px; }
 .wy-radar-row { cursor: pointer; }
 .wy-radar-row:hover td { background: rgba(240,185,11,.06); }
 .wy-radar-hot td:nth-child(3) { color: #0ecb81; font-weight: 700; }
+.brand-ver { font-size: 11px; font-weight: 800; color: #0b0e11; background: var(--yellow); border-radius: 999px; padding: 2px 8px; margin-left: 6px; vertical-align: middle; letter-spacing: .05em; }
