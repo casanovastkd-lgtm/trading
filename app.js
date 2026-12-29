@@ -27,7 +27,7 @@ const PREF_KEY = 'biv_prefs_v1', JR_KEY = 'biv_journal_v1';
 
 const state = {
   symbol: 'BTCUSDT', tf: COLH_TF, swing: SWING, limit: 300,
-  overlays: { ob: true, fvg: true, liq: true, bos: true, ema: true, vwap: true, bb: true, ema20: true, flush: true, sr: true },
+  overlays: { ob: true, fvg: true, liq: true, bos: true, ema: true, vwap: true, bb: true, ema20: true, flush: true, sr: true, wyck: true },
   srZones: [], btiEval: null, btiStats: null, btiClean: [], btiStatsKey: 0, btiTs: 0, ws: null, wsTf: null, wsTimer: null, btiHistFilter: 'ALL', btiJournalView: [], btiZonesKey: 0, bti15m: null, btiSrCompare: null,
   cycleMargin: 200, colh: null, colhInfo: null,
   alertsOn: false, autoSec: VIGIL_SEC, loading: false,
@@ -324,6 +324,28 @@ function updateChart(res) {
     chip.textContent = `setup em formação ${s2.dir} — aguardando gatilho de execução (sem entrada liberada) · score ${s2.score}`;
     chip.className = 'chart-call mono';
   }
+  // WYCKOFF: bordas tracejadas do range + plano do setup ATIVO (linha amarela só após gatilho confirmado)
+  if (state.overlays.wyck && state.tf === COLH_TF && state.wyck && state.wyck.state) {
+    const ws2 = state.wyck.state;
+    const accW = ws2.side === 'ACC';
+    const edgeCol = accW ? 'rgba(240,185,11,0.8)' : 'rgba(168,85,247,0.8)';
+    if (ws2.top != null) addLine(ws2.top, edgeCol, 'TOPO $' + fmtP(ws2.top), LS.Dashed, false);
+    if (ws2.bot != null) addLine(ws2.bot, edgeCol, 'FUNDO $' + fmtP(ws2.bot), LS.Dashed, false);
+    const wSetups = state.wyck.setups || [];
+    const wLast = wSetups.length ? wSetups[wSetups.length - 1] : null;
+    if (wLast && wLast.status === 'ATIVO') {
+      addLine(wLast.entry, '#F0B90B', 'WYCKOFF ' + wLast.kind + ' $' + fmtP(wLast.entry), LS.Solid);
+      addLine(wLast.stop, '#f6465d', 'STOP $' + fmtP(wLast.stop), LS.Solid);
+      addLine(wLast.target, '#0ecb81', 'ALVO $' + fmtP(wLast.target), LS.Solid);
+      if (chip.className.indexOf('on') < 0) {
+        chip.textContent = `🧭 Wyckoff ${wLast.kind} ${wLast.dir} ATIVO · entrada $${fmtP(wLast.entry)} · R:R 1:${Number(wLast.rr).toFixed(2)} · fase ${ws2.phase}`;
+        chip.className = 'chart-call mono on';
+      }
+    } else if (chip.className.indexOf('on') < 0) {
+      chip.textContent = `🧭 Wyckoff: range de ${accW ? 'acumulação' : 'distribuição'} · fase ${ws2.phase}${ws2.top != null ? ` · $${fmtP(ws2.bot)}–$${fmtP(ws2.top)}` : ''} — ${ws2.phase === 'A' || ws2.phase === 'B' ? 'sem entrada (só contexto)' : 'aguardando gatilho · modo ' + (state.wyckMode || 'CD')}`;
+      chip.className = 'chart-call mono';
+    }
+  }
 
   const markers = [];
   if (state.overlays.bos) {
@@ -358,6 +380,22 @@ function updateChart(res) {
         shape: 'circle', text: p.dir === 'SHORT' ? 'VENDA' : 'COMPRA',
       });
     });
+  }
+  if (state.overlays.wyck && state.tf === COLH_TF && state.wyck && state.wyck.state) {
+    // Eventos do range ativo: SC/BC→AR→ST→Spring/UTAD→Teste→SOS/SOW→LPS/LPSY→JOC/ICE.
+    // Só candles que existem na série do gráfico; 1 marcador por candle (LPS/LPSY tem prioridade).
+    const accM = state.wyck.state.side === 'ACC';
+    const evColM = { SC: '#F0B90B', BC: '#a855f7', AR: 'rgba(148,163,184,0.95)', ST: 'rgba(148,163,184,0.95)', SPRING: '#0ecb81', UTAD: '#f6465d', TEST: '#0ecb81', UTEST: '#f6465d', SOS: '#0ecb81', SOW: '#f6465d', LPS: '#F0B90B', LPSY: '#a855f7', JOC: '#F0B90B', ICE: '#a855f7' };
+    const chartTimes = new Set(c.map(k => t(k)));
+    const wyByTime = {};
+    state.wyck.state.events.forEach(ev2 => {
+      const mt = Math.round(ev2.time / 1000);
+      if (!chartTimes.has(mt)) return;
+      const isLps = ev2.type === 'LPS' || ev2.type === 'LPSY';
+      if (wyByTime[mt] && !isLps) return;
+      wyByTime[mt] = { time: mt, position: accM ? 'belowBar' : 'aboveBar', color: evColM[ev2.type] || 'rgba(148,163,184,0.9)', shape: 'circle', text: ev2.type };
+    });
+    Object.values(wyByTime).forEach(mk2 => markers.push(mk2));
   }
   markers.sort((a, b) => a.time - b.time);
   S.candle.setMarkers(markers);
@@ -512,6 +550,8 @@ async function updateBTI(refCandles) {
       state.srZones = srMtfZones(cs, { candles15m: state.bti15m || null });
       state.btiZonesKey = zKey;
     }
+    // WYCKOFF: máquina de estados sobre candles 1h FECHADOS (causal; nunca no candle em formação)
+    try { state.wyck = wyckMachine(cs, { entryMode: state.wyckMode || 'CD' }); } catch (e) { state.wyck = null; }
     const trendsFn = btiTrendsFnFor(cs);
     const rejected = [];
     const setups = btiFindSetups(cs, { trendsFn, rejectedOut: rejected, candles15m: state.bti15m || null });
@@ -542,6 +582,7 @@ async function updateBTI(refCandles) {
       state.btiStats = btiBacktest(cs, { trendsFn });
       state.btiCompare = btiCompareTiming(cs, { trendsFn });
       try { state.btiSrCompare = srCompareSystems(cs, { trendsFn, candles15m: state.bti15m || null }); } catch (e) { state.btiSrCompare = null; }
+      try { state.wyckCompare = wyckCompare(cs, {}); } catch (e) { state.wyckCompare = null; }
       state.btiStatsKey = key;
     }
     renderBTI();
@@ -634,6 +675,7 @@ function renderBTI() {
           `${Object.entries(st.byRegime || {}).map(([r2, m2]) => `${r2}: ${m2.n} ops · expectancy ${m2.expectancyR}R`).join(' · ')}<br>` +
           (state.btiCompare ? `Timing A→D: ops ${state.btiCompare.A.trades}→${state.btiCompare.D.trades} · expectancy ${state.btiCompare.A.metrics.expectancyR}R→${state.btiCompare.D.metrics.expectancyR}R · MAE médio ${state.btiCompare.A.metrics.maeRMean}R→${state.btiCompare.D.metrics.maeRMean}R · PF ${state.btiCompare.A.metrics.profitFactor}→${state.btiCompare.D.metrics.profitFactor}<br>` : '') +
           (state.btiSrCompare ? `S/R A→D (legado→pivôs→+volume/MTF→+liquidez): ops ${state.btiSrCompare.A.trades}→${state.btiSrCompare.B.trades}→${state.btiSrCompare.C.trades}→${state.btiSrCompare.D.trades} · PF ${state.btiSrCompare.A.metrics.profitFactor}→${state.btiSrCompare.B.metrics.profitFactor}→${state.btiSrCompare.C.metrics.profitFactor}→${state.btiSrCompare.D.metrics.profitFactor} · expectancy ${state.btiSrCompare.A.metrics.expectancyR}R→${state.btiSrCompare.D.metrics.expectancyR}R · MAE ${state.btiSrCompare.A.metrics.maeRMean}R→${state.btiSrCompare.D.metrics.maeRMean}R<br>` : '') +
+          (state.wyckCompare && state.wyckCompare.C && state.wyckCompare.C.metrics ? `Wyckoff C→D→CD (Spring testado→LPS/LPSY→1º gatilho): ops ${state.wyckCompare.C.trades}→${state.wyckCompare.D.trades}→${state.wyckCompare.CD.trades} · PF ${state.wyckCompare.C.metrics.profitFactor}→${state.wyckCompare.D.metrics.profitFactor}→${state.wyckCompare.CD.metrics.profitFactor} · expectancy ${state.wyckCompare.C.metrics.expectancyR}R→${state.wyckCompare.D.metrics.expectancyR}R→${state.wyckCompare.CD.metrics.expectancyR}R · MAE ${state.wyckCompare.C.metrics.maeRMean}R→${state.wyckCompare.D.metrics.maeRMean}R→${state.wyckCompare.CD.metrics.maeRMean}R<br>` : '') +
           `<span class="muted">2ª metade (fora da 1ª): ${st.secondHalf.n} ops · expectancy ${st.secondHalf.expectancyR}R. Custos de 0,14% (round-trip+slippage) já descontados.</span>`
         : 'Sem operações fechadas no histórico carregado — qualidade acima de quantidade.';
     }
@@ -650,7 +692,63 @@ function renderBTI() {
       else if (ev.status === 'LUCRO' || ev.status === 'PREJUIZO' || ev.status === 'CANCELADO') { chipEl.textContent = `🎯 BTI ${ev.setup.dir} · ${ev.status} · score ${ev.setup.score}`; chipEl.className = 'chart-call mono'; }
     }
     renderBTIHistory();
+    renderWyckoff();
   } catch (e) { /* idem */ }
+}
+function renderWyckoff() {
+  try {
+    const set = (id, txt) => { const el = $(id); if (el) el.textContent = txt; };
+    const mode = state.wyckMode || 'CD';
+    ['C', 'D', 'CD'].forEach(m => { const b = $('wyMode' + m); if (b) b.classList.toggle('on', m === mode); });
+    const w = state.wyck;
+    const stW = w && w.state;
+    const price = state.ticker && state.ticker.lastPrice != null ? state.ticker.lastPrice : (state.candles.length ? state.candles[state.candles.length - 1].close : null);
+    const sideEl = $('wySide'), phEl = $('wyPhase');
+    if (!stW) {
+      if (sideEl) { sideEl.textContent = '—'; sideEl.className = 'wy-badge wy-side'; }
+      if (phEl) { phEl.textContent = 'SEM RANGE'; phEl.className = 'wy-badge wy-phase-a'; }
+      set('wyNarrative', w ? 'Nenhum trading range Wyckoff ativo no histórico recente — aguardando clímax (SC/BC) com spread largo e volume extremo após uma pernada. Sem causa construída, não há efeito para operar.' : 'Aguardando histórico 1h…');
+      set('wyTop', '—'); set('wyBot', '—'); set('wyHeight', '—'); set('wyBars', '—'); set('wySpring', '—'); set('wyLastEv', '—');
+      set('wyEvents', '—');
+      set('wyKind', '—'); set('wyEntry', '—'); set('wyStop', '—'); set('wyTarget', '—'); set('wyRR', '—');
+      set('wyStatus', w ? 'sem setup' : '—');
+    } else {
+      const acc = stW.side === 'ACC';
+      if (sideEl) { sideEl.textContent = acc ? 'ACUMULAÇÃO' : 'DISTRIBUIÇÃO'; sideEl.className = 'wy-badge wy-side ' + (acc ? 'wy-acc' : 'wy-dist'); }
+      if (phEl) { phEl.textContent = 'FASE ' + stW.phase; phEl.className = 'wy-badge wy-phase-' + stW.phase.toLowerCase(); }
+      set('wyNarrative', wyckNarrative(stW, price));
+      set('wyTop', stW.top != null ? '$' + fmtP(stW.top) : '—');
+      set('wyBot', stW.bot != null ? '$' + fmtP(stW.bot) : '—');
+      set('wyHeight', stW.height != null ? '$' + fmtP(stW.height) : '— (janela AR formando)');
+      set('wyBars', String(stW.bars));
+      set('wySpring', stW.springType ? (stW.springType + ' · ' + (stW.springState || '')) : '—');
+      const lastEv = stW.events[stW.events.length - 1];
+      set('wyLastEv', lastEv ? lastEv.type + ' · $' + fmtP(lastEv.price) : '—');
+      set('wyEvents', stW.events.map(e => e.type).join(' → '));
+      const setups = w.setups || [];
+      const last = setups.length ? setups[setups.length - 1] : null;
+      if (last) {
+        set('wyKind', last.kind + ' · ' + last.dir);
+        set('wyEntry', '$' + fmtP(last.entry) + (last.status === 'ATIVO' ? '' : ' (' + last.status + ')'));
+        set('wyStop', '$' + fmtP(last.stop));
+        set('wyTarget', '$' + fmtP(last.target));
+        set('wyRR', '1:' + Number(last.rr).toFixed(2));
+        set('wyStatus', last.status + (last.r != null ? ' (' + (last.r >= 0 ? '+' : '') + Number(last.r).toFixed(2) + 'R)' : ''));
+      } else {
+        set('wyKind', '—');
+        set('wyEntry', '—'); set('wyStop', '—'); set('wyTarget', '—'); set('wyRR', '—');
+        set('wyStatus', stW.phase === 'A' || stW.phase === 'B' ? 'sem entrada — Fase ' + stW.phase + ' é só contexto' : 'aguardando gatilho (modo ' + mode + ')');
+      }
+    }
+    const cmp = state.wyckCompare;
+    const cmpEl = $('wyCompare');
+    if (cmpEl) cmpEl.innerHTML = cmp && cmp.C && cmp.C.metrics
+      ? `C (Spring/UTAD testado): ${cmp.C.trades} ops · PF ${cmp.C.metrics.profitFactor} · expectancy ${cmp.C.metrics.expectancyR}R · MAE ${cmp.C.metrics.maeRMean}R<br>` +
+        `D (LPS/LPSY): ${cmp.D.trades} ops · PF ${cmp.D.metrics.profitFactor} · expectancy ${cmp.D.metrics.expectancyR}R · MAE ${cmp.D.metrics.maeRMean}R<br>` +
+        `CD (1º gatilho): ${cmp.CD.trades} ops · PF ${cmp.CD.metrics.profitFactor} · expectancy ${cmp.CD.metrics.expectancyR}R · MAE ${cmp.CD.metrics.maeRMean}R` +
+        `<br><span class="muted">Mesmo histórico, cálculo causal, custos de 0,14% incluídos. Não é promessa de resultado.</span>`
+      : 'Comparador C/D/CD: calculando sobre o histórico 1h…';
+  } catch (e) { /* painel Wyckoff nunca quebra o terminal */ }
 }
 function renderBTIHistory() {
   try {
@@ -1707,7 +1805,7 @@ if (typeof window !== 'undefined') window.addEventListener('DOMContentLoaded', (
 
   if (prefs.balance != null) $('balance').value = prefs.balance;
   if (prefs.riskPct != null) $('riskPct').value = prefs.riskPct;
-  const ovMap = { ovOB: 'ob', ovFVG: 'fvg', ovLiq: 'liq', ovBOS: 'bos', ovEMA: 'ema', ovVWAP: 'vwap', ovBB: 'bb', ovEMA20: 'ema20', ovFlush: 'flush', ovSR: 'sr' };
+  const ovMap = { ovOB: 'ob', ovFVG: 'fvg', ovLiq: 'liq', ovBOS: 'bos', ovEMA: 'ema', ovVWAP: 'vwap', ovBB: 'bb', ovEMA20: 'ema20', ovFlush: 'flush', ovSR: 'sr', ovWyck: 'wyck' };
   Object.entries(ovMap).forEach(([id, key]) => { $(id).checked = !!state.overlays[key]; });
   syncTfButtons();
 
@@ -1718,6 +1816,18 @@ if (typeof window !== 'undefined') window.addEventListener('DOMContentLoaded', (
     $(id).addEventListener('change', e => {
       state.overlays[key] = e.target.checked;
       savePrefs();
+      if (state.result) updateChart(state.result);
+    });
+  });
+  ['C', 'D', 'CD'].forEach(m => {
+    const b = $('wyMode' + m);
+    if (b) b.addEventListener('click', () => {
+      state.wyckMode = m;
+      try {
+        const csW = state.btiClean && state.btiClean.length > 120 ? state.btiClean.slice(0, -1) : null;
+        if (csW) state.wyck = wyckMachine(csW, { entryMode: m });
+      } catch (e) {}
+      renderWyckoff();
       if (state.result) updateChart(state.result);
     });
   });
