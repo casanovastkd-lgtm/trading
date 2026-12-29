@@ -652,3 +652,40 @@ Desvios deliberados (o núcleo web já era superior):
 Evidências: `tests/test_pro_v51.js` (24 verificações: causalidade de RSI/divergência/
 canal por prefixo, bônus de qualidade, spring de canal na fixture com dedup e
 riskBlocked) e `tests/test_pro_app.js` (overlay de canal). Suíte total: 8 arquivos verdes.
+
+## 17. v31 — Confronto com a documentação original V5.1
+
+A documentação original (20 páginas, arquitetura em 6 motores) foi confrontada com a
+V5.1 resumida e com o app. O núcleo web já superava a V5.1 nos itens que ela mesma lista
+como "ainda não implementado" (fases A–E, SOS/SOW/LPS/LPSY, MTF, liquidez, esforço vs
+resultado via volume relativo), então o ajuste desta versão é de **precisão de spec**,
+não de escopo:
+
+- **Validade estrutural do canal** (Motor 1): além da regressão de 48 barras, a
+  estrutura só vale com largura bruta entre 2×ATR e 14×ATR e ≥2 contatos por limite
+  em ±0,30×ATR. `classe` geométrica (HORIZONTAL/ASCENDENTE/DESCENDENTE/IRREGULAR)
+  sai do canal — geometria, não fase Wyckoff. Springs de canal só disparam em
+  estrutura válida (a fixture de amplitude 350, largura 1,89×ATR, é reprovada).
+- **Test Engine completo no canal** (Motor 5 da original): evento (varredura +
+  fechamento de volta) → teste em ≤12 barras (mínima acima da extrema do evento,
+  aproximação do limite em 0,5×ATR, fechamento de volta dentro, volume <120% da
+  média de 20) → confirmação em ≤8 barras (fechar além da extrema do candle de
+  teste). Sem teste ou sem confirmação, expira sem operação — a op nasce só na
+  confirmação, com `eventIdx`/`testIdx` registrados. Range (modalidades B/C) e
+  avulsos de pivô mantêm seus gatilhos próprios; o dedup do Spring Ops passou a
+  comparar também pelo `eventIdx` do canal.
+- **RSI Intelligence na spec original**: sensibilidade de pivô 4 (era 5),
+  validade da divergência de 24 barras nas anotações (era 25).
+- **Motor 6 (histórico)**: toda op carrega `rsiAt` (RSI na entrada) e `quality`;
+  o feed mostra "RSI xx · Q yy" por operação e um placar do histórico do TF em
+  tela (total, W/L, ativas) com o aviso de que é simulação interna sem custos.
+  WIN = op encerrada no TP3, LOSS = encerrada no stop (mesmas definições da original).
+
+Mantidos os desvios da v30: sem portão rígido de score 65 (autorização estrutural,
+score é contexto) e alvos estruturais em vez de 1R/2R/3R fixos. As marcações visuais
+SPR/UT/T seguem o vocabulário Wyckoff já adotado no app (amarelo = validada), em vez
+das cores do Pine (azul/laranja), para não quebrar a linguagem visual das v25–v28.
+
+Evidências: `tests/test_pro_v51.js` estendido (validade/classe do canal, estrutura
+inválida reprovada, fluxo evento→teste→confirmação com entrada além da máxima do
+teste, dedup por evento, sensibilidade 4). Suíte: 8 arquivos verdes.
