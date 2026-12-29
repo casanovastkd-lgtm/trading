@@ -597,7 +597,7 @@ function renderSpringFeed() {
       <b>${op.springKind}${op.subtype && op.subtype !== 'CLÁSSICO' ? ' · ' + op.subtype : ''}</b>
       <span class="wy-op-struct">${op.structure}${op.modality === 'A' ? ' · A-prelim' : ''}${op.riskBlocked ? ' · ⚠️ risco >3×ATR' : ''}${op.rsiDiv ? ' · RSI ' + op.rsiDiv.toLowerCase().replace('_', ' ') : ''}</span>
       <span class="wy-op-status ${stCls(op.status)}">${op.status}${op.r != null ? ' (' + (op.r >= 0 ? '+' : '') + Number(op.r).toFixed(2) + 'R)' : ''}</span>
-      <span class="mono wy-op-levels">$${fmtP(op.entry)} → TP3 $${fmtP(op.tp3)} · R:R 1:${op.rr3}</span>
+      <span class="mono wy-op-levels">$${fmtP(op.entry)} → TP3 $${fmtP(op.tp3)} · R:R 1:${op.rr3}${op.rsiAt != null ? ' · RSI ' + op.rsiAt : '' }${op.quality != null ? ' · Q ' + op.quality : ''}</span>
     </div>`).join('');
     if (el.querySelectorAll) el.querySelectorAll('.wy-op-row').forEach(row => {
       row.addEventListener('click', () => {
@@ -615,6 +615,14 @@ function renderSpringFeed() {
         }, switched ? 900 : 60);
       });
     });
+    const stEl = $('wyOpsStats');
+    if (stEl && state.chartSprings) {
+      const opsAll = state.chartSprings.ops;
+      const w = opsAll.filter(o => o.status === 'LUCRO').length;
+      const l = opsAll.filter(o => o.status === 'PREJUIZO').length;
+      const a = opsAll.filter(o => o.status === 'ATIVO').length;
+      stEl.textContent = 'Histórico ' + state.tf + ': ' + opsAll.length + ' ops · ' + w + 'W/' + l + 'L' + (w + l ? ' (W/L ' + (l ? (w / l).toFixed(2) : '∞') + ')' : '') + ' · ' + a + ' ativa(s) no histórico · simulação interna, sem taxas/funding.';
+    }
   } catch (e) {}
 }
 function renderHunter() {

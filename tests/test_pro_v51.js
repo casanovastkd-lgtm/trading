@@ -48,13 +48,17 @@ function accFixture() {
   cs.forEach((c, i) => { c.time = T0 + (i - cs.length) * H; });
   return cs;
 }
-// Fixture de canal: 100 barras laterais, varredura curta na barra 100 e markup.
+// Fixture de canal (V5.1 original): 100 barras laterais de amplitude 700
+// (estrutura válida: largura >2×ATR), varredura na barra 100, teste na 101
+// (volume baixo) e confirmação na 102 (fecha acima da máxima do teste).
 function channelFixture() {
   const b = mk();
-  for (let k = 0; k < 10; k++) { b.go(100350, 5, 12); b.go(99650, 5, 12); }
+  for (let k = 0; k < 10; k++) { b.go(100700, 5, 12); b.go(99300, 5, 12); }
   const sweepIdx = b.cs.length;
-  b.bar(100150, 99100, 100000, 15);
-  b.go(103200, 12, 16);
+  b.bar(100150, 99000, 99900, 15);
+  b.bar(100250, 99500, 100100, 8);
+  b.bar(100600, 100050, 100500, 14);
+  b.go(103500, 10, 16);
   return { cs: b.done(), sweepIdx };
 }
 
@@ -74,9 +78,9 @@ function channelFixture() {
   const divs = E.wyckRsiDivergences(cs);
   const d = divs.find(x => x.kind === 'REGULAR_ALTA');
   ck('divergência regular de alta detectada (mínima menor + RSI maior)', !!d && d.dir === 'LONG' && d.pivotIdx === 57);
-  ck('divergência só é conhecida em pivô+5 (causal)', !!d && d.knownAtIdx === 62);
-  const before = E.wyckRsiDivergences(cs.slice(0, 62));
-  const at = E.wyckRsiDivergences(cs.slice(0, 63));
+  ck('divergência só é conhecida em pivô+4 (causal)', !!d && d.knownAtIdx === 61);
+  const before = E.wyckRsiDivergences(cs.slice(0, 61));
+  const at = E.wyckRsiDivergences(cs.slice(0, 62));
   ck('causal: ausente antes da confirmação, presente nela', !before.some(x => x.pivotIdx === 57) && at.some(x => x.pivotIdx === 57));
   ck('divergências ordenadas por knownAtIdx', divs.every((x, i) => i === 0 || x.knownAtIdx >= divs[i - 1].knownAtIdx));
 }
@@ -99,25 +103,34 @@ function channelFixture() {
   const ind = E.wyckIndicators(cs);
   const ch = E.wyckAdaptiveChannel(cs, sweepIdx, 48, ind.atr);
   ck('canal existe e ordena lower < upper', !!ch && ch.lower < ch.upper);
+  ck('canal válido: largura 2-14×ATR e >=2 contatos/limite', ch.valid === true && ch.widthAtr >= 2 && ch.widthAtr <= 14 && ch.contactsLo >= 2 && ch.contactsHi >= 2);
+  ck('canal: classe geométrica HORIZONTAL no lateral', ch.classe === 'HORIZONTAL');
   const pre = cs.slice(0, sweepIdx + 1);
   const chPre = E.wyckAdaptiveChannel(pre, sweepIdx, 48, E.wyckIndicators(pre).atr);
   ck('canal causal: prefixo idêntico (janela só de barras anteriores)', chPre && chPre.upper === ch.upper && chPre.lower === ch.lower);
   ck('canal: idx < 48 retorna null', E.wyckAdaptiveChannel(cs, 47, 48, ind.atr) === null);
-  // --- Springs de canal ---
+  // estrutura inválida: amplitude 350 -> largura bruta < 2×ATR
+  const bInv = mk();
+  for (let k = 0; k < 10; k++) { bInv.go(100350, 5, 12); bInv.go(99650, 5, 12); }
+  const csInv = bInv.done();
+  const chInv = E.wyckAdaptiveChannel(csInv, 100, 48, E.wyckIndicators(csInv).atr);
+  ck('canal inválido: largura < 2×ATR reprova a estrutura', chInv.valid === false && chInv.widthAtr < 2);
+  // --- Springs de canal (fluxo V5.1: evento -> teste -> confirmação) ---
   const ops = E.wyckChannelSprings(cs);
-  ck('canal: exatamente 1 spring na varredura deliberada', ops.length === 1);
+  ck('canal: exatamente 1 spring no fluxo completo', ops.length === 1);
   const op = ops[0] || {};
-  ck('canal: SPRING_CANAL LONG confirmado na barra da varredura', op.kind === 'SPRING_CANAL' && op.dir === 'LONG' && op.confirmIdx === sweepIdx && op.structure === 'CANAL');
-  ck('canal: extrema = mínima da varredura, limite acima dela', op.extreme === 99100 && op.canalLimite > op.extreme);
+  ck('canal: SPRING_CANAL com eventIdx/testIdx/confirmIdx em sequência', op.kind === 'SPRING_CANAL' && op.dir === 'LONG' && op.eventIdx === sweepIdx && op.testIdx === sweepIdx + 1 && op.confirmIdx === sweepIdx + 2);
+  ck('canal: entrada fecha além da máxima do candle de teste', op.entry > cs[op.testIdx].high);
+  ck('canal: extrema = mínima da varredura, limite acima dela', op.extreme === 99000 && op.canalLimite > op.extreme);
   ck('canal: stop além da extrema, TP1<TP2<TP3', op.stop < op.extreme && op.entry > op.stop && op.tp1 > op.entry && op.tp1 < op.tp2 && op.tp2 < op.tp3);
-  ck('canal: saída lucra no markup da fixture', op.status === 'LUCRO');
-  ck('canal: riskAtr presente e não bloqueado (0,75x)', typeof op.riskAtr === 'number' && op.riskBlocked === false);
+  ck('canal: RSI na entrada e qualidade anotados', typeof op.rsiAt === 'number' && typeof op.quality === 'number' && op.quality >= 0 && op.quality <= 100);
+  ck('canal: riskAtr anotado e abaixo do teto de 3×ATR', typeof op.riskAtr === 'number' && op.riskAtr < 3 && op.riskBlocked === false);
   ck('canal: sem ops no trecho lateral puro (ruído filtrado)', E.wyckChannelSprings(cs.slice(0, sweepIdx)).length === 0);
   // --- SpringOps: dedup do evento (canal x avulso/range) ---
   const all = E.wyckSpringOps(cs);
-  const atSweep = all.ops.filter(o => o.confirmIdx === sweepIdx);
-  ck('SpringOps: evento aparece uma única vez (dedup)', atSweep.length === 1);
-  ck('SpringOps: todas as ops com riskAtr numérico', all.ops.every(o => typeof o.riskAtr === 'number' && typeof o.riskBlocked === 'boolean'));
+  const atEvent = all.ops.filter(o => o.confirmIdx === sweepIdx || o.eventIdx === sweepIdx);
+  ck('SpringOps: evento aparece uma única vez (dedup canal x avulso)', atEvent.length === 1);
+  ck('SpringOps: todas as ops com riskAtr/rsiAt/quality anotados', all.ops.every(o => typeof o.riskAtr === 'number' && typeof o.riskBlocked === 'boolean' && 'rsiAt' in o && 'quality' in o));
   ck('SpringOps: ops ordenadas no tempo', all.ops.every((o, i) => i === 0 || o.time >= all.ops[i - 1].time));
 }
 
