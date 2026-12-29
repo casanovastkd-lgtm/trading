@@ -614,3 +614,41 @@ camada BTI de score/setup, SMC visual e S/R v2). O app passa a ter um único nú
   (também removido do CI). Restam 6 suítes — `test_wyckoff`, `test_hunter`,
   `test_springops` e seus espelhos de app — todas verdes, com comportamento idêntico
   ao da v28 (fixtures e asserções inalteradas).
+
+## 16. v30 — Adoção da V5.1 (Wyckoff Hunter PRO) no motor web
+
+A partir da documentação técnica V5.1 (Pine Script v6, BTCUSDT 1H), o que ela tem de
+bom foi absorvido pelo motor web — sem portar o Pine (direção rejeitada pelo usuário) e
+sem rebaixar o núcleo, que já é mais completo que a V5.1 (a própria V5.1 admite não
+reconhecer fases A–E, SOS/SOW/LPS/LPSY, MTF efetivo nem liquidez real).
+
+Adotado:
+- **Divergências RSI causais** (`wyckRsiDivergences`): RSI(14) de Wilder + pivôs
+  L=5/R=5 confirmados (conhecidos em pivô+5, nunca antes). Regular = +10 e oculta = +5
+  na qualidade do Spring; anotadas nos springs da máquina, nos avulsos e no canal, e
+  citadas na justificativa do plano. Confluência, não gatilho isolado.
+- **Canal adaptativo por regressão** (`wyckAdaptiveChannel`): 48 barras anteriores,
+  limites = reta ± desvio dos resíduos (meia-largura mínima 0,75×ATR). A barra avaliada
+  nunca define o próprio limite (janela estritamente anterior, limite congelado no
+  evento) — mesma correção causal que a V5.1 fez com `upper[1]/lower[1]`.
+- **Springs/UTADs de canal** (`wyckChannelSprings`): varredura além do limite com
+  penetração entre 0,35×ATR e 1×ATR (abaixo disso é só ruído contra o limite ±1σ) e
+  fechamento de volta em ≤3 barras; stop além da extrema (buffer 0,25×ATR, piso
+  0,75×ATR) e alvos pela altura do canal. Entram no Spring Ops com dedup: mesmo lado e
+  confirmação em ±2 barras de op de range/avulso, a existente tem prioridade.
+  Overlay "Canal adapt." no gráfico (desligado por padrão) desenha SUP/INF atuais.
+- **Filtro de risco 3×ATR**: toda op carrega `riskAtr`/`riskBlocked`; o feed marca
+  "⚠️ risco >3×ATR" e o plano Hunter justifica quando a modalidade principal excede o
+  teto. O stop-first na mesma barra (conservador, como na V5.1) já era a regra do
+  `wyckOutcome`.
+
+Desvios deliberados (o núcleo web já era superior):
+- **Sem portão de score 65**: a autorização continua estrutural (teste/LPS validados);
+  a qualidade 0–100 segue como contexto, não probabilidade — um corte rígido rejeitaria
+  estruturas validadas por contexto fraco ou liberaria evento sem teste só por score.
+- **Alvos estruturais, não 1R/2R/3R fixos**: TP1 = borda/zona, TP2 = 2/3 da causa,
+  TP3 = projeção completa (fallback 2R) — mais Wyckoff que múltiplos fixos de R.
+
+Evidências: `tests/test_pro_v51.js` (24 verificações: causalidade de RSI/divergência/
+canal por prefixo, bônus de qualidade, spring de canal na fixture com dedup e
+riskBlocked) e `tests/test_pro_app.js` (overlay de canal). Suíte total: 8 arquivos verdes.
