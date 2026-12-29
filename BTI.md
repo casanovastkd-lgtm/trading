@@ -535,3 +535,58 @@ Duas suítes novas verdes junto das 15 anteriores (17 arquivos no total):
   real no scan (15 linhas do radar), painel Hunter (stepper, modalidades, TPs),
   degradação graciosa da liquidez sem rede, webhook persistido/testado e regressão
   dos modos v25.
+
+---
+
+## 14. Spring-first ao vivo (v28) — o gráfico como superfície principal
+
+### 14.1 O que mudou
+
+O gráfico do TF em tela vira a superfície principal de identificação de operações de
+Spring, em todas as variações de estrutura e nos 15 timeframes:
+
+- **Overlay de operações (`wyckSpringOps`)**: toda operação derivada de Spring/UTAD da
+  série do TF em tela é desenhada — marcadores nomeados por subtipo/status no histórico
+  (verde = TP atingido, âmbar = ativa, vermelho = stop/invalidada) e, para a operação
+  ATIVA, linhas de entrada/stop/TP1/TP2/TP3/extrema no próprio gráfico. Modalidade A
+  (preliminar) aparece tracejada em cinza; B/avulsa confirmada ganha a linha amarela.
+- **Variações de estrutura**: além do range clássico (BASE), a máquina agora classifica
+  o contexto do range — **REACC** (nova acumulação acima do topo do range anterior) e
+  **REDIST** (espelho) — e detecta **Springs avulsos** fora de range
+  (`wyckLooseSprings`): varredura do pivô de swing (L=3, conhecido só após a confirmação
+  causal) com penetração ≤1×ATR e fechamento de volta, após pernada prévia. O espelho
+  UTAD avulso é simétrico. Subtipos por profundidade: **WICK** (≤0,35×ATR), **CLÁSSICO**
+  (≤0,7×ATR), **SHAKEOUT** (>0,7×ATR).
+- **Correção da resolução da Fase E**: o range só encerra após a janela visível **sem
+  sustentação do rompimento** (fechamento de volta). Antes, a resolução só era avaliada
+  em barras de rompimento e ranges viravam zumbis no pullback — o que escondia o
+  segundo clímax (REACC). Durante markup/markdown o range segue vivo (LPS em Fase E).
+- **Vigia em tempo real**: a cada tick do WebSocket, a vela em formação é comparada à
+  borda do range do TF — varredura intra-candle com preço já de volta exibe o selo
+  "SPRING/UTAD EM FORMAÇÃO — aguardando o fechamento" no cabeçalho do gráfico. É
+  observação ao vivo, **não** gatilho: a operação só nasce no fechamento (regra causal
+  inalterada). No fechamento do candle, as ops do TF são recalculadas automaticamente.
+- **Feed "Spring Ops ao vivo"**: última operação de Spring por TF (do scan com ops) +
+  TF do gráfico, ordenado (ativas primeiro), com estrutura, subtipo, status, entrada →
+  TP3 e R:R. Clique abre o TF e posiciona o gráfico no candle do evento.
+
+### 14.2 Evidências executadas
+
+Duas suítes novas verdes junto das 17 anteriores (19 arquivos):
+
+- `tests/test_springops.js` (16 verificações): avulsos LONG/SHORT com pivô causal
+  (lucro no deslocamento, TPs ordenados), subtipo WICK por penetração rasa, fusão
+  range+avulso ordenada, op ATIVA logo após o teste (truncamento temporal), scan com
+  `lastOp` por TF e fixture REACC completa (segundo range classificado e testado).
+- `tests/test_springops_app.js` (14 verificações): simulação de navegador — operação
+  ATIVA desenhada no gráfico (entrada amarela + TP1/2/3), marcador no histórico, vigia
+  da vela em formação (SPRING/UTAD/null nos três casos), feed renderizado após scan real.
+
+### 14.3 Limitações
+
+- A vigia intra-candle usa apenas a borda do range do TF do gráfico; Springs avulsos
+  em formação (contra pivô sem range) só aparecem no fechamento.
+- O feed mostra a última operação por TF (15 linhas no máximo) — o histórico completo
+  por TF está no overlay do gráfico daquele TF.
+- REACC/REDIST exigem o range anterior resolvido na mesma série carregada (500–1000
+  candles/TF): estruturas ancestrais fora da janela são classificadas como BASE.

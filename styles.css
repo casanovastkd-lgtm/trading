@@ -420,3 +420,16 @@ body.chart-focus #chart { height: calc(100vh - 310px); min-height: 420px; }
 .wy-radar-row:hover td { background: rgba(240,185,11,.06); }
 .wy-radar-hot td:nth-child(3) { color: #0ecb81; font-weight: 700; }
 .brand-ver { font-size: 11px; font-weight: 800; color: #0b0e11; background: var(--yellow); border-radius: 999px; padding: 2px 8px; margin-left: 6px; vertical-align: middle; letter-spacing: .05em; }
+
+/* Spring Ops ao vivo (v28) */
+.spring-watch { font-size: 11px; font-weight: 700; color: #f0b90b; background: rgba(240,185,11,.12); border: 1px solid rgba(240,185,11,.45); padding: 3px 9px; border-radius: 999px; white-space: nowrap; }
+.wy-ops-feed { display: flex; flex-direction: column; gap: 6px; margin-top: 6px; }
+.wy-op-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 12px; padding: 6px 8px; border: 1px solid rgba(148,163,184,.2); border-radius: 8px; background: rgba(148,163,184,.05); cursor: pointer; }
+.wy-op-row:hover { border-color: rgba(240,185,11,.5); }
+.wy-op-tf { font-weight: 800; color: #f0b90b; background: rgba(240,185,11,.12); border-radius: 6px; padding: 1px 7px; font-size: 11px; }
+.wy-op-struct { color: #8494ab; font-size: 11px; }
+.wy-op-status { font-size: 10.5px; font-weight: 800; letter-spacing: .03em; }
+.wy-op-status.st-ativo { color: #f0b90b; }
+.wy-op-status.st-lucro { color: #0ecb81; }
+.wy-op-status.st-loss { color: #f6465d; }
+.wy-op-levels { margin-left: auto; color: #dbe4f0; font-size: 11.5px; }
