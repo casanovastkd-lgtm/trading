@@ -787,3 +787,14 @@ bônus), chase do canal e causalidade dos provisórios em
 `tests/test_pro_v51.js`; portão de risco >3×ATR com fixture dedicada em
 `tests/test_springops.js`; vigilância ao vivo (unidades puras) e placar de
 performance em `tests/test_springops_app.js`. Suíte: 8 arquivos verdes.
+
+## 20. v34 — Bugfix: rótulo do TF no Spring Hunter
+
+O status do Hunter exibia "· estrutura 1h" fixo em qualquer timeframe (a
+operação mudava com o TF, o rótulo não). Causa: string hardcoded com '1h' em
+`renderHunter` — resquício da época em que o plano era calculado só no 1h.
+Correção: o rótulo usa `state.tf` (TF em tela), assim como os títulos de
+alerta do Hunter (POTENCIAL/DETECTADO traziam "BTCUSDT 1h"; CONFIRMADO/COM
+FORÇA nem traziam TF — agora trazem). O plano já era recalculado por TF;
+era só o texto que mentia. Check de regressão em `test_hunter_app.js`
+(troca o TF para 4h, re-renderiza e exige "estrutura 4h" sem "estrutura 1h").

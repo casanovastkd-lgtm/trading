@@ -794,7 +794,7 @@ function wyckSpringCalibration(candles, opts) {
 }
 // Scanner multitemporal: radar por TF + resposta "qual é a estrutura
 // predominante" + alinhamentos + score de confluência (contexto, não
-// probabilidade). opts: {hunter (plano 1h), liquidityScore (0-10)}.
+// probabilidade). opts: {hunter (plano do TF em tela), liquidityScore (0-10)}.
 function wyckMtfScan(seriesByTf, opts) {
   const o = opts || {};
   const rows = [];

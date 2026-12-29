@@ -84,6 +84,12 @@ const A = require(require('path').join(__dirname, '..', 'app.js'));
   const plan = A.state.wyckHunter;
   check('Hunter: plano calculado sobre o 1h fechado', !!plan && !!plan.state && plan.side === 'ACC');
   check('Hunter: status VALIDADA no painel', /VALIDADA/.test((els.get('wyHunterStatus') || {}).textContent || ''));
+  // Rótulo da estrutura é o TF EM TELA (bug: vinha fixo "estrutura 1h" em qualquer TF)
+  const tfSalvo = A.state.tf;
+  A.state.tf = '4h'; A.renderHunter();
+  const status4h = (els.get('wyHunterStatus') || {}).textContent || '';
+  check('Hunter: rótulo de estrutura segue o TF em tela (4h)', status4h.includes('estrutura 4h') && !status4h.includes('estrutura 1h'));
+  A.state.tf = tfSalvo; A.renderHunter();
   const life = els.get('wyLifeSteps') ? els.get('wyLifeSteps').innerHTML : '';
   check('Hunter: stepper com COM FORÇA + qualidade', life.includes('COM FORÇA') && /qualidade \d+\/100/.test(life));
   const mods = els.get('wyMods') ? els.get('wyMods').innerHTML : '';

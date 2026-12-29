@@ -547,10 +547,10 @@ function wyckAlertCheck() {
   // TF, o sinal do Hunter fica como contexto no painel — sem alerta contraditório.
   const oppActive = state.chartSprings && state.chartSprings.ops.find(o2 => o2.status === 'ATIVO' && o2.dir !== dirTxt);
   if (oppActive && life !== 'POTENCIAL' && life !== 'INVALIDADO') return;
-  if (life === 'POTENCIAL') wyckNotify('🧭 ' + nome + ' POTENCIAL — BTCUSDT 1h', 'Preço a ' + plan.springWatch.distAtr + '×ATR da borda de ' + plan.springWatch.edge.toLowerCase() + ' (' + (st.side === 'ACC' ? 'acumulação' : 'distribuição') + ', Fase ' + st.phase + '). Aproximação da zona — ainda NÃO é sinal.', dirTxt);
-  else if (life.indexOf('IDENTIFICADO') === 0) wyckNotify('🚨 ' + nome + ' DETECTADO — BTCUSDT 1h', 'Varredura com retorno à faixa (volume ' + (plan.spring ? plan.spring.volRel : '?') + '×). Status: aguardando teste — modalidade A preliminar, risco alto.', dirTxt);
-  else if (life.indexOf('COM FORÇA') >= 0) wyckNotify('🚀 ' + nome + ' CONFIRMADO COM FORÇA — possível ' + dirTxt, 'Teste bem-sucedido + SOS/SOW. Plano validado no painel Spring Hunter (modalidades B/C).', dirTxt);
-  else if (life.indexOf('CONFIRMADO') === 0) wyckNotify('✅ ' + nome + ' CONFIRMADO — possível ' + dirTxt, 'Teste bem-sucedido na zona varrida. Modalidade B validada no painel Spring Hunter.', dirTxt);
+  if (life === 'POTENCIAL') wyckNotify('🧭 ' + nome + ' POTENCIAL — BTCUSDT ' + state.tf, 'Preço a ' + plan.springWatch.distAtr + '×ATR da borda de ' + plan.springWatch.edge.toLowerCase() + ' (' + (st.side === 'ACC' ? 'acumulação' : 'distribuição') + ', Fase ' + st.phase + '). Aproximação da zona — ainda NÃO é sinal.', dirTxt);
+  else if (life.indexOf('IDENTIFICADO') === 0) wyckNotify('🚨 ' + nome + ' DETECTADO — BTCUSDT ' + state.tf, 'Varredura com retorno à faixa (volume ' + (plan.spring ? plan.spring.volRel : '?') + '×). Status: aguardando teste — modalidade A preliminar, risco alto.', dirTxt);
+  else if (life.indexOf('COM FORÇA') >= 0) wyckNotify('🚀 ' + nome + ' CONFIRMADO COM FORÇA — possível ' + dirTxt + ' · ' + state.tf, 'Teste bem-sucedido + SOS/SOW. Plano validado no painel Spring Hunter (modalidades B/C).', dirTxt);
+  else if (life.indexOf('CONFIRMADO') === 0) wyckNotify('✅ ' + nome + ' CONFIRMADO — possível ' + dirTxt + ' · ' + state.tf, 'Teste bem-sucedido na zona varrida. Modalidade B validada no painel Spring Hunter.', dirTxt);
   else if (life === 'INVALIDADO') wyckNotify('⚠️ ' + nome + ' INVALIDADO', 'A estrutura perdeu a condição de validade (undercut ou sem teste na janela).', 'info');
 }
 
@@ -725,7 +725,7 @@ function renderHunter() {
       return;
     }
     if (stEl) {
-      stEl.textContent = plan.status + ' · ' + (plan.dir || '') + ' · estrutura 1h';
+      stEl.textContent = plan.status + ' · ' + (plan.dir || '') + ' · estrutura ' + state.tf;
       stEl.className = 'wy-hunter-status ' + (plan.status.indexOf('VALIDADA') >= 0 ? 'wy-hs-valid' : plan.status.indexOf('FORMAÇÃO') >= 0 ? 'wy-hs-form' : plan.status.indexOf('POTENCIAL') >= 0 ? 'wy-hs-pot' : 'wy-hs-none');
     }
     const life = plan.spring ? plan.spring.life : (plan.springWatch ? 'POTENCIAL' : null);
