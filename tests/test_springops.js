@@ -223,5 +223,33 @@ function overlapFixture(extraFlat) {
   ck('v32: scan opsActive <= 1 por TF', scanX.rows[0].opsActive <= 1);
   ck('v32: scan lastOp nunca é NAO_ASSUMIDA', !scanX.rows[0].lastOp || scanX.rows[0].lastOp.status !== 'NAO_ASSUMIDA');
 }
+// Portão de risco (V6.2 maxStop): candle de teste fechando muito acima da
+// extrema -> risco >3xATR -> operação recusada (NAO_ASSUMIDA com motivo).
+function riskFixture() {
+  const b = mk();
+  b.go(115000, 10, 12);
+  b.go(100800, 48, 12);
+  b.bar(101000, 97000, 99500, 80);
+  b.go(104500, 8, 20);
+  b.go(103000, 7, 14);
+  b.bar(98800, 97300, 98200, 15);
+  for (let k = 0; k < 3; k++) { b.go(104200, 8, 11); b.go(97800, 8, 11 - k); }
+  b.go(103500, 6, 10);
+  b.bar(99000, 96800, 97600, 15);       // Spring tipo 2 (como accFixture)
+  b.bar(104500, 97200, 104200, 9);      // Teste imediato fechando muito alto
+  b.go(104800, 6, 22);
+  b.bar(107200, 104600, 106000, 34);
+  b.go(104400, 5, 30);
+  b.bar(105100, 104200, 105050, 11);
+  b.go(112500, 22, 20);
+  return b.fin();
+}
+{
+  const out = E.wyckSpringOps(riskFixture(), {});
+  const rej = out.ops.find(x => x.riskAtr > 3);
+  ck('v33: op com risco >3xATR recusada pelo portão (NAO_ASSUMIDA)', !!rej && rej.status === 'NAO_ASSUMIDA' && rej.riskBlocked === true);
+  ck('v33: recusa de risco registrada com motivo e rawStatus', !!rej && typeof rej.blockReason === 'string' && rej.blockReason.indexOf('risco') === 0 && typeof rej.rawStatus === 'string');
+  ck('v33: operação ativa (se houver) nunca é a de risco recusado', !out.activeOp || out.activeOp.riskAtr <= 3);
+}
 console.log(failures ? '\nFALHAS: ' + failures : '\nSPRING OPS (motor): TODOS PASSARAM');
 process.exit(failures ? 1 : 0);

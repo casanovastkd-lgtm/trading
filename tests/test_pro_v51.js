@@ -125,6 +125,7 @@ function channelFixture() {
   ck('canal: stop além da extrema, TP1<TP2<TP3', op.stop < op.extreme && op.entry > op.stop && op.tp1 > op.entry && op.tp1 < op.tp2 && op.tp2 < op.tp3);
   ck('canal: RSI na entrada e qualidade anotados', typeof op.rsiAt === 'number' && typeof op.quality === 'number' && op.quality >= 0 && op.quality <= 100);
   ck('canal: riskAtr anotado e abaixo do teto de 3×ATR', typeof op.riskAtr === 'number' && op.riskAtr < 3 && op.riskBlocked === false);
+  ck('canal V6.2: chaseAtr anotado (perseguição pós-gatilho)', typeof op.chaseAtr === 'number');
   ck('canal: sem ops no trecho lateral puro (ruído filtrado)', E.wyckChannelSprings(cs.slice(0, sweepIdx)).length === 0);
   // --- SpringOps: dedup do evento (canal x avulso/range) ---
   const all = E.wyckSpringOps(cs);
@@ -135,5 +136,20 @@ function channelFixture() {
   ck('SpringOps v32: no máximo 1 ATIVA (disciplina de uma operação por vez)', all.ops.filter(o => o.status === 'ATIVO').length <= 1 && (all.activeOp ? all.activeOp.status === 'ATIVO' : all.ops.every(o => o.status !== 'ATIVO')));
 }
 
+// --- V6.2: tetos de divergência, ajustes de qualidade, chase, provisórios ---
+{
+  const cs = divFixture();
+  ck('V6.2: teto maxBars filtra divergência de pivôs distantes', E.wyckRsiDivergences(cs, { maxBars: 5 }).filter(x => x.kind === 'REGULAR_ALTA').length === 0 && E.wyckRsiDivergences(cs).some(x => x.kind === 'REGULAR_ALTA'));
+  ck('V6.2: margem minRsiDiff filtra divergência fraca', E.wyckRsiDivergences(cs, { minRsiDiff: 90 }).filter(x => x.kind === 'REGULAR_ALTA').length === 0);
+  const base6 = { penAtr: 0.9, volRel: 2.0, type: 2, closeBackBars: 2, testedIdx: null, strengthIdx: null };
+  ck('V6.2: qualidade penaliza divergência contrária ativa (-10)', E.wyckSpringQuality(Object.assign({}, base6, { rsiDivOpp: 'REGULAR_BAIXA' })) === 32);
+  ck('V6.2: qualidade premia rejeição do candle (closeLoc 0,9 -> +10)', E.wyckSpringQuality(Object.assign({}, base6, { closeLoc: 0.9 })) === 52);
+  ck('V6.2: closeLoc neutro (0,5) não altera a qualidade', E.wyckSpringQuality(Object.assign({}, base6, { closeLoc: 0.5 })) === 42);
+  const prov = E.wyckProvisionalLevels(cs);
+  ck('V6.2: níveis provisórios de pivôs confirmados (causal, largura >=1xATR)', !!prov && prov.high > prov.low && prov.widthAtr >= 1 && prov.highIdx <= cs.length - 5 && prov.lowIdx <= cs.length - 5 && prov.source === 'pivôs confirmados');
+  const provPre = E.wyckProvisionalLevels(cs.slice(0, 40));
+  ck('V6.2: provisórios causais no prefixo (pivô só confirmado)', !!provPre && provPre.highIdx <= 35 && provPre.lowIdx <= 35);
+  ck('V6.2: provisórios null em série curta', E.wyckProvisionalLevels(cs.slice(0, 20)) === null);
+}
 console.log(failures === 0 ? '\nPRO V5.1 (motor): TODOS PASSARAM' : '\nFALHAS: ' + failures);
 process.exit(failures ? 1 : 0);

@@ -610,6 +610,8 @@ function wyckSpringQuality(rec) {
   if (rec.strengthIdx != null) s += 8;
   if (rec.rsiDiv && rec.rsiDiv.indexOf('REGULAR') === 0) s += 10;
   else if (rec.rsiDiv && rec.rsiDiv.indexOf('OCULTA') === 0) s += 5;
+  if (rec.rsiDivOpp) s -= 10; // divergência contrária ativa na janela (adoção V6.2): cautela
+  if (rec.closeLoc != null) s += Math.round(Math.max(0, Math.min(1, (rec.closeLoc - 0.5) / 0.4)) * 10); // rejeição: fechamento na ponta favorável do candle de confirmação
   return Math.max(0, Math.min(100, Math.round(s)));
 }
 function wyckSpringBucketKey(rec) {
@@ -758,6 +760,7 @@ function wyckHunterPlan(candles, opts) {
   if (primary && primary.levels) {
     const raNow = Math.abs(primary.levels.entry - primary.levels.stop) / atrAt(candles.length - 1);
     if (raNow > 3) plan.justification.push('⚠️ Risco da modalidade principal acima de 3×ATR (' + raNow.toFixed(1) + '×ATR) — filtro de risco: trate como não operacional ou reduza a exposição.');
+    if (primary.levels.rr1 != null && primary.levels.rr1 < 1) plan.justification.push('⚠️ Espaço até o primeiro alvo (borda oposta) abaixo de 1R (' + primary.levels.rr1 + 'R) — recompensa do TP1 curta perto do risco.');
   }
   if (o.calibration && rec && o.calibration.train) {
     const k = wyckSpringBucketKey(rec);
@@ -970,6 +973,10 @@ function wyckLooseSprings(candles, opts) {
         : Math.max.apply(null, candles.slice(i, confIdx + 1).map(k => k.high));
       const vr = Math.max.apply(null, candles.slice(i, confIdx + 1).map((k2, ix) => volRelAt(i + ix)));
       const penAtr = (dir === 'LONG' ? pv.price - extreme : extreme - pv.price) / atr;
+      const kConfL = candles[confIdx];
+      const kRngL = (kConfL.high - kConfL.low) || 1;
+      const closeLocL = dir === 'LONG' ? (kConfL.close - kConfL.low) / kRngL : (kConfL.high - kConfL.close) / kRngL;
+      const divOppL = (latestDivergence(divsAll, dir === 'LONG' ? 'SHORT' : 'LONG', confIdx - 24, confIdx) || {}).kind || null;
       usedTill[pv.kind] = i;
       const entry0 = candles[confIdx].close;
       let stop0 = dir === 'LONG' ? extreme - 0.25 * atr : extreme + 0.25 * atr;
@@ -998,8 +1005,10 @@ function wyckLooseSprings(candles, opts) {
         status: oc.status, r: oc.exitPrice != null ? wyckTradeR(setup, oc.exitPrice, o.feePct) : null,
         maeR: oc.maeR, mfeR: oc.mfeR, exitIdx: oc.exitIdx, life: oc.status === 'INVALIDADO' ? 'INVALIDADO' : 'CONFIRMADO',
         rsiDiv: (latestDivergence(divsAll, dir, confIdx - 24, confIdx) || {}).kind || null,
+        rsiDivOpp: divOppL,
+        closeLoc: +closeLocL.toFixed(2),
         rsiAt: ind.rsi[confIdx] != null ? +ind.rsi[confIdx].toFixed(1) : null,
-        quality: wyckSpringQuality({ penAtr, volRel: vr, type: vr < 1.0 ? 1 : vr <= 1.5 ? 2 : 3, closeBackBars: confIdx - i, testedIdx: null, strengthIdx: null, rsiDiv: (latestDivergence(divsAll, dir, confIdx - 24, confIdx) || {}).kind || null }),
+        quality: wyckSpringQuality({ penAtr, volRel: vr, type: vr < 1.0 ? 1 : vr <= 1.5 ? 2 : 3, closeBackBars: confIdx - i, testedIdx: null, strengthIdx: null, rsiDiv: (latestDivergence(divsAll, dir, confIdx - 24, confIdx) || {}).kind || null, rsiDivOpp: divOppL, closeLoc: closeLocL }),
         riskAtr: +(risk / atr).toFixed(2), riskBlocked: (risk / atr) > 3,
       });
       break; // um spring por pivô
@@ -1017,6 +1026,7 @@ function wyckSpringOps(candles, opts) {
   out.state = m.state;
   out.springs = m.springs || [];
   const ind = wyckIndicators(candles);
+  const divsAllW = wyckRsiDivergences(candles);
   const atrAt = i => ind.atr[i] || candles[i].close * 0.01;
   out.springs.forEach(rec => {
     const acc = rec.side === 'ACC', dir = acc ? 'LONG' : 'SHORT', sign = acc ? 1 : -1;
@@ -1031,6 +1041,10 @@ function wyckSpringOps(candles, opts) {
     const oc = rec.failedIdx != null
       ? { status: 'INVALIDADO', exitPrice: null, maeR: null, mfeR: null, exitIdx: entryIdx }
       : wyckOutcome(candles, setup);
+    const kConfR = candles[rec.confirmIdx];
+    const kRngR = kConfR ? ((kConfR.high - kConfR.low) || 1) : 1;
+    const closeLocR = kConfR ? (acc ? (kConfR.close - kConfR.low) / kRngR : (kConfR.high - kConfR.close) / kRngR) : null;
+    const divOppR = (latestDivergence(divsAllW, acc ? 'SHORT' : 'LONG', entryIdx - 24, entryIdx) || {}).kind || null;
     out.ops.push({
       kind: tested ? (acc ? 'SPRING_TEST' : 'UTAD_TEST') : (acc ? 'SPRING_A' : 'UTAD_A'),
       springKind: acc ? 'SPRING' : 'UTAD', dir,
@@ -1043,7 +1057,9 @@ function wyckSpringOps(candles, opts) {
       status: oc.status, r: oc.exitPrice != null ? wyckTradeR(setup, oc.exitPrice, o.feePct) : null,
       maeR: oc.maeR, mfeR: oc.mfeR, exitIdx: oc.exitIdx, life: wyckSpringLife(rec),
       rsiDiv: rec.rsiDiv || null,
-      quality: wyckSpringQuality(rec),
+      rsiDivOpp: divOppR,
+      closeLoc: closeLocR != null ? +closeLocR.toFixed(2) : null,
+      quality: wyckSpringQuality(Object.assign({}, rec, { closeLoc: closeLocR, rsiDivOpp: divOppR })),
       rsiAt: ind.rsi[entryIdx] != null ? +ind.rsi[entryIdx].toFixed(1) : null,
       riskAtr: +(Math.abs(lv.entry - lv.stop) / atrAt(entryIdx)).toFixed(2), riskBlocked: (Math.abs(lv.entry - lv.stop) / atrAt(entryIdx)) > 3,
     });
@@ -1061,6 +1077,8 @@ function wyckSpringOps(candles, opts) {
   // (c) Sobreposição: sinal que dispara com posição assumida ainda aberta
   //     vira NAO_ASSUMIDA (só jornal: fora do W/L, nunca ATIVA). INVALIDADO
   //     não ocupa a vaga. Resultado: no máximo 1 op ATIVA por TF.
+  // (d) Portão de risco (V6.2 maxStop): stop >3×ATR recusa a operação —
+  //     NAO_ASSUMIDA com blockReason, fora do W/L (substitui a anotação v30).
   const prioOf = op => op.structure === 'CANAL' ? 1 : op.structure === 'AVULSO' ? 2 : 0;
   const confOf = op => op.confirmIdx != null ? op.confirmIdx : op.entryIdx;
   const kept = [];
@@ -1086,10 +1104,18 @@ function wyckSpringOps(candles, opts) {
   kept.forEach(op => {
     if (op.status === 'INVALIDADO') return; // nunca foi posição: não ocupa nem bloqueia
     const eIdx = op.entryIdx != null ? op.entryIdx : op.confirmIdx;
+    if (op.riskBlocked) { // stop >3×ATR: recusa registrada (não ocupa a vaga)
+      op.rawStatus = op.status;
+      op.status = 'NAO_ASSUMIDA';
+      op.blockedBy = null;
+      op.blockReason = 'risco >3×ATR recusado';
+      return;
+    }
     if (eIdx < busyUntil) {
       op.rawStatus = op.status;
       op.status = 'NAO_ASSUMIDA';
       op.blockedBy = busyOp ? busyOp.time : null;
+      op.blockReason = 'posição já ocupada';
     } else {
       busyUntil = op.exitIdx != null ? op.exitIdx : nC - 1;
       busyOp = op;
@@ -1107,7 +1133,7 @@ function wyckSpringOps(candles, opts) {
 // olham o futuro. São confluência — não gatilho isolado nem autorização.
 // ---------------------------------------------------------------------------
 function wyckRsiDivergences(candles, opts) {
-  const o = Object.assign({ period: 14, left: 4, right: 4 }, opts || {});
+  const o = Object.assign({ period: 14, left: 4, right: 4, maxBars: 60, minRsiDiff: 2 }, opts || {});
   const out = [];
   if (!candles || candles.length < 60) return out;
   const rsiArr = wyckRsi(candles, o.period);
@@ -1128,13 +1154,15 @@ function wyckRsiDivergences(candles, opts) {
   });
   for (let i = 1; i < lows.length; i++) {
     const a = lows[i - 1], b = lows[i];
-    if (b.price < a.price && b.rsi > a.rsi) emit('REGULAR_ALTA', 'LONG', a, b);
-    else if (b.price > a.price && b.rsi < a.rsi) emit('OCULTA_ALTA', 'LONG', a, b);
+    if (b.idx - a.idx > o.maxBars) continue; // teto V6.2: pivôs distantes demais não formam divergência
+    if (b.price < a.price && b.rsi - a.rsi > o.minRsiDiff) emit('REGULAR_ALTA', 'LONG', a, b);
+    else if (b.price > a.price && a.rsi - b.rsi > o.minRsiDiff) emit('OCULTA_ALTA', 'LONG', a, b);
   }
   for (let i = 1; i < highs.length; i++) {
     const a = highs[i - 1], b = highs[i];
-    if (b.price > a.price && b.rsi < a.rsi) emit('REGULAR_BAIXA', 'SHORT', a, b);
-    else if (b.price < a.price && b.rsi > a.rsi) emit('OCULTA_BAIXA', 'SHORT', a, b);
+    if (b.idx - a.idx > o.maxBars) continue;
+    if (b.price > a.price && a.rsi - b.rsi > o.minRsiDiff) emit('REGULAR_BAIXA', 'SHORT', a, b);
+    else if (b.price < a.price && b.rsi - a.rsi > o.minRsiDiff) emit('OCULTA_BAIXA', 'SHORT', a, b);
   }
   return out.sort((x, y) => x.knownAtIdx - y.knownAtIdx);
 }
@@ -1267,6 +1295,11 @@ function wyckChannelSprings(candles, opts) {
       let tp2 = entry0 + sign * 0.66 * Math.abs(tp3 - entry0);
       if (dir === 'LONG' ? tp2 <= tp1 : tp2 >= tp1) tp2 = (tp1 + tp3) / 2;
       const divKind = (latestDivergence(divsAll, dir, confIdx - 24, confIdx) || {}).kind || null;
+      const kConfC = candles[confIdx];
+      const kRngC = (kConfC.high - kConfC.low) || 1;
+      const closeLocC = dir === 'LONG' ? (kConfC.close - kConfC.low) / kRngC : (kConfC.high - kConfC.close) / kRngC;
+      const divOppC = (latestDivergence(divsAll, dir === 'LONG' ? 'SHORT' : 'LONG', confIdx - 24, confIdx) || {}).kind || null;
+      const chaseAtrC = dir === 'LONG' ? (entry0 - candles[testIdx].high) / aE : (candles[testIdx].low - entry0) / aE;
       const setup = {
         dir, kind: dir === 'LONG' ? 'SPRING_CANAL' : 'UTAD_CANAL',
         entry: +entry0.toFixed(2), stop: +stop0.toFixed(2), target: +tp3.toFixed(2),
@@ -1284,13 +1317,47 @@ function wyckChannelSprings(candles, opts) {
         status: oc.status, r: oc.exitPrice != null ? wyckTradeR(setup, oc.exitPrice, o.feePct) : null,
         maeR: oc.maeR, mfeR: oc.mfeR, exitIdx: oc.exitIdx, life: oc.status === 'INVALIDADO' ? 'INVALIDADO' : 'CONFIRMADO',
         rsiDiv: divKind,
+        rsiDivOpp: divOppC,
+        closeLoc: +closeLocC.toFixed(2),
+        chaseAtr: +chaseAtrC.toFixed(2),
         rsiAt: ind.rsi[confIdx] != null ? +ind.rsi[confIdx].toFixed(1) : null,
-        quality: wyckSpringQuality({ penAtr, volRel: vr, type: vr < 1.0 ? 1 : vr <= 1.5 ? 2 : 3, closeBackBars: confBackIdx - i, testedIdx: testIdx, strengthIdx: null, rsiDiv: divKind }),
+        quality: wyckSpringQuality({ penAtr, volRel: vr, type: vr < 1.0 ? 1 : vr <= 1.5 ? 2 : 3, closeBackBars: confBackIdx - i, testedIdx: testIdx, strengthIdx: null, rsiDiv: divKind, rsiDivOpp: divOppC, closeLoc: closeLocC }),
         riskAtr: +(risk / aE).toFixed(2), riskBlocked: (risk / aE) > 3,
       });
     });
   }
   return ops.sort((x, y) => x.time - y.time);
+}
+// Níveis provisórios (V6.2): sem faixa validada, a referência causal é o
+// último pivô confirmado (L/R=4, conhecido em pivô+4) de cada lado; sem
+// pivôs, extremos rolantes das últimas `lookback` barras fechadas. É VIGIA,
+// não estrutura — largura mínima de 1×ATR e nunca substitui o range da máquina.
+function wyckProvisionalLevels(candles, opts) {
+  const o = Object.assign({ pivLen: 4, lookback: 24 }, opts || {});
+  if (!candles || candles.length < 30) return null;
+  const n = candles.length;
+  const atr = wyckIndicators(candles).atr[n - 1] || 0;
+  if (!(atr > 0)) return null;
+  let hiP = null, loP = null, hiIdx = -1, loIdx = -1;
+  for (let p = o.pivLen; p < n - o.pivLen; p++) {
+    let isLo = true, isHi = true;
+    for (let j = p - o.pivLen; j <= p + o.pivLen && (isLo || isHi); j++) {
+      if (candles[j].low < candles[p].low) isLo = false;
+      if (candles[j].high > candles[p].high) isHi = false;
+    }
+    if (isHi) { hiP = candles[p].high; hiIdx = p; }
+    else if (isLo) { loP = candles[p].low; loIdx = p; }
+  }
+  let source = 'pivôs confirmados';
+  if (hiP == null || loP == null) {
+    const w = candles.slice(Math.max(0, n - 1 - o.lookback), n - 1);
+    if (w.length < 5) return null;
+    hiP = Math.max.apply(null, w.map(k => k.high)); hiIdx = Math.max(0, n - 1 - o.lookback);
+    loP = Math.min.apply(null, w.map(k => k.low)); loIdx = Math.max(0, n - 1 - o.lookback);
+    source = 'extremos rolantes';
+  }
+  if (!(hiP != null && loP != null && hiP > loP) || (hiP - loP) < 1.0 * atr) return null;
+  return { high: +hiP.toFixed(2), low: +loP.toFixed(2), highIdx: hiIdx, lowIdx: loIdx, widthAtr: +((hiP - loP) / atr).toFixed(2), source };
 }
 
 if (typeof module !== 'undefined' && module.exports) {
@@ -1299,6 +1366,6 @@ if (typeof module !== 'undefined' && module.exports) {
     wyckRegime, wyckTradeR, wyckMetrics,
     WYCK_CFG, wyckMachine, wyckBacktest, wyckCompare, wyckNarrative, wyckClimaxAt,
     WYCK_TF_MIN, wyckSpringLife, wyckSpringQuality, wyckSpringBucketKey, wyckSizePosition, wyckLevels, wyckHunterPlan, wyckMtfScan, wyckSpringCalibration, wyckTakerCvd, wyckOiContext, wyckFundingContext, wyckLsContext,
-    wyckSpringSubtype, wyckLooseSprings, wyckSpringOps, wyckRsi, wyckRsiDivergences, wyckAdaptiveChannel, wyckChannelSprings,
+    wyckSpringSubtype, wyckLooseSprings, wyckSpringOps, wyckRsi, wyckRsiDivergences, wyckAdaptiveChannel, wyckChannelSprings, wyckProvisionalLevels,
   };
 }
