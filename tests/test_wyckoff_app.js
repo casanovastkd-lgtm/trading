@@ -98,10 +98,10 @@ const A = require(require('path').join(__dirname, '..', 'app.js'));
   // marcadores de eventos
   const evMarks = lastMarkers.filter(m => ['SC', 'AR', 'ST', 'SPRING', 'TEST', 'SOS', 'LPS', 'JOC'].includes(m.text));
   check('marcadores de eventos Wyckoff no gráfico', evMarks.length >= 4);
-  // linha amarela de entrada SOMENTE se o último setup estiver ATIVO
-  const lastSetup = A.state.wyck && A.state.wyck.setups.length ? A.state.wyck.setups[A.state.wyck.setups.length - 1] : null;
+  // Arbitragem v35: a máquina NÃO plota operação (só contexto) — a única
+  // operação plotada é a em foco do Spring Ops, nunca linhas "WYCKOFF ...".
   const wyLines = priceLines.filter(l => /^WYCKOFF /.test(l.title || ''));
-  check('linha amarela Wyckoff só com setup ATIVO', lastSetup ? (lastSetup.status === 'ATIVO' ? wyLines.length === 1 : wyLines.length === 0) : true);
+  check('v35: máquina não plota operação no gráfico (só contexto)', wyLines.length === 0);
   // chip do gráfico menciona Wyckoff quando nada mais está ativo no topo
   const chip = els.get('chartCall');
   check('chip do gráfico preenchido sem erro', !!chip && chip.textContent.length > 5);

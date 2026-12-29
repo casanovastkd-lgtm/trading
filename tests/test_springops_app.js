@@ -88,6 +88,10 @@ const A = require(require('path').join(__dirname, '..', 'app.js'));
   check('chartSprings: operacao ATIVA modalidade B presente', act.length >= 1 && act[0].modality === 'B' && act[0].springKind === 'SPRING');
   check('grafico: linha SPRING OP (entrada amarela) desenhada', priceLines.some(l => /^SPRING OP SPRING/.test(l.title || '')));
   check('grafico: TP1/TP2/TP3 da operacao ativa', ['TP1 $', 'TP2 $', 'TP3 $'].every(p => priceLines.some(l => (l.title || '').indexOf(p) === 0)));
+  const entrySets = priceLines.filter(l => /^(SPRING OP|A PRELIM) /.test(l.title || ''));
+  check('v35: exatamente uma operação em foco plotada no gráfico', act.length >= 1 ? entrySets.length === 1 : entrySets.length === 0);
+  check('v35: sem linhas de operação duplicadas (máquina/Hunter)', !priceLines.some(l => /^WYCKOFF |^A PRELIMINAR |^STOP-A /.test(l.title || '')));
+  check('v35: chip anuncia a operação em foco', ((els.get('chartCall') || {}).textContent || '').includes('Operação em foco'));
   check('grafico: marcador SPRING no historico', lastMarkers.some(m => /SPRING/.test(m.text || '')));
   check('overlay springs ligado por padrao', A.state.overlays.springs === true);
   // Vigia da vela em formacao (unidade pura)
