@@ -12,7 +12,7 @@ const YELLOW = '#F0B90B', GREEN = '#0ecb81', RED = '#f6465d', PURPLE = '#b18cff'
 const PREF_KEY = 'wyck_prefs_v1';
 
 const state = {
-  symbol: 'BTCUSDT', tf: '1h', limit: 300,
+  symbol: 'BTCUSDT', tf: '1h', limit: 500, // janela de 500: menos troca retroativa por deslizamento (v35)
   overlays: { wyck: true, springs: true, ema20: true, channel: false },
   wyckMode: 'CD', wyck: null, wyckHunter: null, wyckCompare: null, wyckAlertSeen: {}, wyckWebhook: '', wyckLeverage: 5,
   chartSprings: null,
@@ -200,48 +200,30 @@ function updateChart() {
   };
   const chip = $('chartCall');
 
-  // WYCKOFF: bordas tracejadas do range + plano do setup ATIVO (linha amarela só após gatilho confirmado)
+  // WYCKOFF (contexto): bordas do range + invalidação do Spring. NÃO plota
+  // operação — arbitragem v35: no gráfico, só a operação em foco do Spring
+  // Ops (livro com disciplina v32/v33) tem linhas de entrada/stop/alvos;
+  // máquina e Hunter ficam como contexto (bordas, eventos e painel).
   if (state.overlays.wyck && state.wyck && state.wyck.state) {
     const ws2 = state.wyck.state;
     const accW = ws2.side === 'ACC';
     const edgeCol = accW ? 'rgba(240,185,11,0.8)' : 'rgba(168,85,247,0.8)';
     if (ws2.top != null) addLine(ws2.top, edgeCol, 'TOPO $' + fmtP(ws2.top), LS.Dashed, false);
     if (ws2.bot != null) addLine(ws2.bot, edgeCol, 'FUNDO $' + fmtP(ws2.bot), LS.Dashed, false);
-    const wSetups = state.wyck.setups || [];
-    const wLast = wSetups.length ? wSetups[wSetups.length - 1] : null;
-    if (wLast && wLast.status === 'ATIVO') {
-      addLine(wLast.entry, '#F0B90B', 'WYCKOFF ' + wLast.kind + ' $' + fmtP(wLast.entry), LS.Solid);
-      addLine(wLast.stop, '#f6465d', 'STOP $' + fmtP(wLast.stop), LS.Solid);
-      addLine(wLast.target, '#0ecb81', 'ALVO $' + fmtP(wLast.target), LS.Solid);
-      chip.textContent = `🧭 Wyckoff ${wLast.kind} ${wLast.dir} ATIVO · entrada $${fmtP(wLast.entry)} · R:R 1:${Number(wLast.rr).toFixed(2)} · fase ${ws2.phase}`;
-      chip.className = 'chart-call mono on';
-    } else {
-      chip.textContent = `🧭 Wyckoff: range de ${accW ? 'acumulação' : 'distribuição'} · fase ${ws2.phase}${ws2.top != null ? ` · $${fmtP(ws2.bot)}–$${fmtP(ws2.top)}` : ''} — ${ws2.phase === 'A' || ws2.phase === 'B' ? 'sem entrada (só contexto)' : 'aguardando gatilho · modo ' + (state.wyckMode || 'CD')}`;
-      chip.className = 'chart-call mono';
-    }
-    // SPRING HUNTER: linha de invalidação (extrema) + TPs só da modalidade VALIDADA ativa;
-    // modalidade A (preliminar) aparece tracejada em cinza — nunca como entrada validada.
+    chip.textContent = `🧭 Wyckoff: range de ${accW ? 'acumulação' : 'distribuição'} · fase ${ws2.phase}${ws2.top != null ? ` · $${fmtP(ws2.bot)}–$${fmtP(ws2.top)}` : ''} — ${ws2.phase === 'A' || ws2.phase === 'B' ? 'sem entrada (só contexto)' : 'aguardando gatilho · modo ' + (state.wyckMode || 'CD')}`;
+    chip.className = 'chart-call mono';
     const hp = state.wyckHunter;
     if (hp && hp.spring && hp.spring.life !== 'INVALIDADO') {
       addLine(hp.spring.extreme, accW ? 'rgba(246,70,93,0.75)' : 'rgba(14,203,129,0.75)', (accW ? 'INVAL SPRING $' : 'INVAL UTAD $') + fmtP(hp.spring.extreme), LS.Dashed, false);
-    }
-    const hLvOf = k => hp && hp.modalities && hp.modalities[k] && hp.modalities[k].status === 'VALIDADA' ? hp.modalities[k].levels : null;
-    const hLv = (wLast && wLast.status === 'ATIVO') ? (['LPS', 'LPSY'].includes(wLast.kind) ? hLvOf('C') : hLvOf('B')) : null;
-    if (hLv) {
-      addLine(hLv.tp1, 'rgba(14,203,129,0.75)', 'TP1 $' + fmtP(hLv.tp1), LS.Dashed);
-      addLine(hLv.tp2, 'rgba(14,203,129,0.9)', 'TP2 $' + fmtP(hLv.tp2), LS.Dashed);
-      addLine(hLv.tp3, '#0ecb81', 'TP3 $' + fmtP(hLv.tp3), LS.Solid);
-    } else if (hp && hp.modalities && hp.modalities.A && hp.modalities.A.status.indexOf('PRELIMINAR') === 0 && hp.modalities.A.levels) {
-      addLine(hp.modalities.A.levels.entry, 'rgba(148,163,184,0.9)', 'A PRELIMINAR $' + fmtP(hp.modalities.A.levels.entry), LS.Dashed, false);
-      addLine(hp.modalities.A.levels.stop, 'rgba(148,163,184,0.7)', 'STOP-A $' + fmtP(hp.modalities.A.levels.stop), LS.Dashed, false);
     }
   } else {
     chip.textContent = '🧭 Wyckoff Hunter — sem range ativo neste TF · varrendo clímax (SC/BC)…';
     chip.className = 'chart-call mono';
   }
 
-  // SPRING OPS AO VIVO: operação ATIVA do TF do gráfico (todas as estruturas).
-  // B/avulsa = validada (amarela); A = preliminar tracejada cinza (nunca validada).
+  // SPRING OPS AO VIVO = única operação plotada no gráfico (arbitragem v35):
+  // a em foco do livro (≤1 por TF). B/avulsa = validada (amarela);
+  // A = preliminar tracejada cinza (nunca validada).
   if (state.overlays.springs && state.chartSprings && state.chartSprings.ops.length) {
     const sprAct = state.chartSprings.ops.filter(o2 => o2.status === 'ATIVO').pop();
     if (sprAct) {
@@ -254,6 +236,8 @@ function updateChart() {
         addLine(sprAct.tp3, '#0ecb81', 'TP3 $' + fmtP(sprAct.tp3), LS.Solid);
       }
       addLine(sprAct.extreme, 'rgba(246,70,93,0.6)', 'EXTREMO $' + fmtP(sprAct.extreme), LS.Dashed, false);
+      chip.textContent = '🎯 Operação em foco · ' + sprAct.kind + ' ' + sprAct.dir + ' · entrada $' + fmtP(sprAct.entry) + ' · TP3 $' + fmtP(sprAct.tp3) + ' · R:R 1:' + sprAct.rr3 + (sprPrelim ? ' · A-preliminar (risco alto)' : ' · validada');
+      chip.className = 'chart-call mono on';
     }
   }
 

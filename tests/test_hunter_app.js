@@ -97,6 +97,7 @@ const A = require(require('path').join(__dirname, '..', 'app.js'));
   check('Hunter: justificativa factual', /Spring/.test(els.get('wyJustify') ? els.get('wyJustify').innerHTML : ''));
   check('Hunter: invalidação textual', /Fechamento abaixo/.test((els.get('wyInvalidate') || {}).textContent || ''));
   check('gráfico: INVAL SPRING tracejada', priceLines.some(l => /^INVAL SPRING/.test(l.title || '')));
+  check('v35: Hunter não duplica alvos no gráfico (máx 1 TP1 plotado)', priceLines.filter(l => /^TP1 \$/.test(l.title || '')).length <= 1);
   check('gráfico: sem entrada amarela com setup fechado', !priceLines.some(l => /^WYCKOFF /.test(l.title || '')));
   const scanBtn = els.get('wyScanBtn');
   check('radar: botão de scan ligado', !!(scanBtn && scanBtn._h && scanBtn._h.click));

@@ -798,3 +798,44 @@ alerta do Hunter (POTENCIAL/DETECTADO traziam "BTCUSDT 1h"; CONFIRMADO/COM
 FORÇA nem traziam TF — agora trazem). O plano já era recalculado por TF;
 era só o texto que mentia. Check de regressão em `test_hunter_app.js`
 (troca o TF para 4h, re-renderiza e exige "estrutura 4h" sem "estrutura 1h").
+
+## 21. v35 — Arbitragem de plotagem: uma única operação no gráfico
+
+Estudo (sondas de leitura, janela deslizante de 300 barras espelhando o
+`updateChart`): o gráfico plotava TRÊS sistemas independentes ao mesmo tempo
+— máquina (último setup ATIVO), Hunter (TPs da validada / A preliminar) e
+Spring Ops (operação ativa) — sem arbitragem entre eles. Em ciclos ACC/DIST
+com falhas: ≥2 sistemas plotados em 20,8% das janelas e direções conflitantes
+LONG+SHORT simultâneas em 4,8% (ex.: WYCKOFF+HUNTER LONG com SPRING OP UTAD
+SHORT no mesmo gráfico). A disciplina v32 valia só dentro do livro do Spring
+Ops. As trocas compra↔venda percebidas vinham da soma das cadências dos três
+sistemas (cada um troca quando sua op resolve/expira e a próxima é do outro
+lado), amplificadas pela janela deslizante de 300 barras, que recalcula o
+livro retroativamente. Hipótese descartada por sonda: "ressurreição" de
+setup resolvido é geometricamente impossível com janela deslizante.
+
+Correção (arbitragem única de plotagem):
+
+- **Uma operação plotada**: só a em foco do Spring Ops (`activeOp` do livro
+  v32/v33 — já dedupada, com portão de risco e expiração) recebe linhas de
+  entrada/stop/TP1–TP3 no gráfico. O chip do gráfico anuncia a operação em
+  foco (kind, direção, entrada, TP3, R:R, validada/preliminar).
+- **Máquina e Hunter viram contexto no gráfico**: mantidos bordas TOPO/FUNDO,
+  linha INVAL SPRING/UTAD, marcadores de eventos e tudo nos painéis — sem
+  linhas de operação duplicadas (acabaram o ALVO da máquina × TP3 do Hunter
+  do mesmo trade e o A PRELIMINAR cinza concorrendo com a SPRING OP).
+- **Janela de 300 → 500 barras** no TF em tela: menos troca retroativa por
+  deslizamento (a op que bloqueava sai da janela mais tarde) e mesma base
+  do scan MTF.
+- Toggle renomeado para "Operação em foco" (o overlay Springs agora é a
+  chave mestre das linhas de operação).
+
+Efeito esperado: no máximo UMA operação no gráfico, em exatamente uma
+direção; trocas só quando a operação em foco resolve/expira e a próxima
+assumida do livro é do outro lado (comportamento correto e sequencial, não
+simultâneo). O badge de vela em formação continua piscando por desenho
+(é vigia intra-candle rotulada, não operação plotada).
+
+Evidências: invariantes novas nos harnesses de UI (0 linhas "WYCKOFF ...";
+exatamente 1 conjunto SPRING OP/A PRELIM quando há ATIVA; máx. 1 TP1
+plotado; chip "Operação em foco"). Suíte: 8 arquivos verdes.
