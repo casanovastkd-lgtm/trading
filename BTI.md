@@ -689,3 +689,53 @@ das cores do Pine (azul/laranja), para não quebrar a linguagem visual das v25�
 Evidências: `tests/test_pro_v51.js` estendido (validade/classe do canal, estrutura
 inválida reprovada, fluxo evento→teste→confirmação com entrada além da máxima do
 teste, dedup por evento, sensibilidade 4). Suíte: 8 arquivos verdes.
+
+## 18. v32 — Uma operação por vez: fim das operações simultâneas
+
+Problema relatado: o app indicava múltiplas operações ao mesmo tempo. Causas,
+todas confirmadas em fixture (3 ATIVAS simultâneas, LONG+SHORT):
+
+1. `wyckOutcome` não tinha expiração temporal — op que não batia stop nem TP3
+   ficava ATIVA até o fim da série de 500 barras;
+2. `wyckSpringOps` fundia range + avulso + canal sem disciplina de carteira:
+   dedup só do canal (±2 barras), sem dedup range×avulso e sem regra de
+   sobreposição — sinais sobrepostos (inclusive em direções opostas) viravam
+   posições simultâneas;
+3. o feed cross-TF listava a última op de cada TF (~15) com todas as ATIVAS no
+   topo, e o placar contava "N ativas" — empilhagem visual de "operações".
+
+Correção (disciplina de carteira no motor, em `wyckSpringOps`):
+
+- **Dedup entre motores**: mesmo evento físico visto por range/canal/avulso
+  conta uma vez (prioridade range > canal > avulso; mesma direção e
+  confirmações a ≤3 barras, ou evento do canal a ≤3).
+- **Expiração temporal**: op ATIVA sem stop/TP3 em `lifeBars` (default 60)
+  barras vira `EXPIRADA` — saída no fechamento, R calculado, nem W nem L.
+  Posição morta não trava o livro nem fica "ativa" para sempre.
+- **Uma posição por vez por TF**: sinal que dispara com posição assumida ainda
+  aberta vira `NAO_ASSUMIDA` (guarda `rawStatus`/`blockedBy`; só jornal, fora
+  do W/L, nunca ATIVA). INVALIDADO não ocupa a vaga. Resultado estrutural:
+  no máximo 1 op ATIVA por TF (`activeOp` no retorno; `opsActive <= 1` no scan;
+  `lastOp` nunca é não-assumida).
+
+Apresentação (app):
+
+- Feed: uma única "operação em foco" com ênfase ativa (TF do gráfico; senão o
+  maior TF). ATIVAS de outros TFs aparecem rebaixadas como "ATIVO · vigia"
+  (contexto multi-TF, classe neutra). Placar mostra ativas (≤1), não-assumidas
+  e expiradas com a explicação.
+- Gráfico: marcadores ignoram não-assumidas (nunca foram posição); expiradas
+  em cinza, não em vermelho de stop.
+- Alerta do Hunter: com posição assumida em direção oposta no TF do gráfico,
+  o sinal fica como contexto no painel, sem alerta contraditório simultâneo.
+
+Escopo deliberado: a disciplina vale para o livro de operações ao vivo
+(Spring Ops/feed/scan). O backtest da máquina (`wyckBacktest`, setups por
+range) permanece inalterado — é outro instrumento (estatística de setups,
+não livro de posições indicadas).
+
+Evidências: fixture de sobreposição com 10 checks novos em
+`tests/test_springops.js` (≤1 ATIVA, NAO_ASSUMIDA com rawStatus, dedup ≤3
+barras, EXPIRADA com R, scan opsActive ≤1), invariante no `test_pro_v51.js` e
+3 checks de UI no `test_springops_app.js` (≤1 `st-ativo`, linha de foco,
+placar ≤1). Suíte: 8 arquivos verdes.

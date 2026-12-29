@@ -816,9 +816,8 @@ function wyckMtfScan(seriesByTf, opts) {
     if (o.withOps) {
       try {
         const oo = wyckSpringOps(cs, { _m: m });
-        const act = oo.ops.filter(x => x.status === 'ATIVO');
-        opsActive = act.length;
-        lastOp = act.length ? act[act.length - 1] : (oo.ops.length ? oo.ops[oo.ops.length - 1] : null);
+        opsActive = oo.ops.filter(x => x.status === 'ATIVO').length; // <=1: disciplina de uma posição (v32)
+        lastOp = oo.activeOp || (oo.ops.filter(x => x.status !== 'NAO_ASSUMIDA').pop() || null);
       } catch (e2) {}
     }
     rows.push(Object.assign(base, { cond, side: st ? st.side : null, phase: st ? st.phase : null, springLife, lastEvent: lastEv ? lastEv.type : null, bars: st ? st.bars : 0, trend, top: st ? st.top : null, bot: st ? st.bot : null, time: cs[cs.length - 1].time, lastOp, opsActive }));
@@ -1012,7 +1011,7 @@ function wyckLooseSprings(candles, opts) {
 // REDIST, modalidades A/B conforme o ciclo) + avulsos. Ordenadas no tempo.
 function wyckSpringOps(candles, opts) {
   const o = opts || {};
-  const out = { ops: [], springs: [], state: null };
+  const out = { ops: [], springs: [], state: null, activeOp: null };
   if (!candles || candles.length < 90) return out;
   const m = o._m || wyckMachine(candles, { entryMode: 'CD', withOutcome: false, feePct: o.feePct });
   out.state = m.state;
@@ -1051,13 +1050,53 @@ function wyckSpringOps(candles, opts) {
   });
   out.ops = out.ops.concat(wyckLooseSprings(candles, o));
   // Canal adaptativo (V5.1): varreduras contra a regressão de 48 barras, com
-  // limites congelados da barra anterior. Dedup: mesmo lado e confirmação em
-  // ±2 barras de op existente (range/avulso) — a existente tem prioridade.
-  wyckChannelSprings(candles, o).forEach(op => {
-    const dup = out.ops.some(x => x.dir === op.dir && (Math.abs((x.confirmIdx != null ? x.confirmIdx : x.entryIdx) - op.confirmIdx) <= 2 || (op.eventIdx != null && Math.abs((x.confirmIdx != null ? x.confirmIdx : x.entryIdx) - op.eventIdx) <= 3)));
-    if (!dup) out.ops.push(op);
+  // limites congelados da barra anterior.
+  out.ops = out.ops.concat(wyckChannelSprings(candles, o));
+  // --- Disciplina de carteira (v32): UMA operação por vez por TF. ---
+  // (a) Dedup entre motores: o mesmo evento físico visto por range, canal e
+  //     avulso conta UMA vez (prioridade: range > canal > avulso).
+  // (b) Expiração temporal: op ATIVA sem stop/TP3 em `lifeBars` barras vira
+  //     EXPIRADA (saída no fechamento; nem W nem L) — posição morta não trava
+  //     o livro para sempre nem fica "ativa" até o fim da série.
+  // (c) Sobreposição: sinal que dispara com posição assumida ainda aberta
+  //     vira NAO_ASSUMIDA (só jornal: fora do W/L, nunca ATIVA). INVALIDADO
+  //     não ocupa a vaga. Resultado: no máximo 1 op ATIVA por TF.
+  const prioOf = op => op.structure === 'CANAL' ? 1 : op.structure === 'AVULSO' ? 2 : 0;
+  const confOf = op => op.confirmIdx != null ? op.confirmIdx : op.entryIdx;
+  const kept = [];
+  out.ops.slice().sort((x, y) => (prioOf(x) - prioOf(y)) || (x.time - y.time)).forEach(op => {
+    const dup = kept.some(x => x.dir === op.dir && (
+      Math.abs(confOf(x) - confOf(op)) <= 3 ||
+      (op.eventIdx != null && Math.abs(confOf(x) - op.eventIdx) <= 3) ||
+      (x.eventIdx != null && Math.abs(confOf(op) - x.eventIdx) <= 3)));
+    if (!dup) kept.push(op);
   });
-  out.ops.sort((x, y) => x.time - y.time);
+  const lifeBars = o.lifeBars || 60;
+  const nC = candles.length;
+  kept.forEach(op => {
+    if (op.status === 'ATIVO' && op.entryIdx != null && op.entryIdx + lifeBars < nC - 1) {
+      op.status = 'EXPIRADA';
+      op.exitIdx = op.entryIdx + lifeBars;
+      op.exitPrice = candles[op.exitIdx].close;
+      op.r = wyckTradeR({ dir: op.dir, entry: op.entry, stop: op.stop }, op.exitPrice, o.feePct != null ? o.feePct : 0.14);
+    }
+  });
+  kept.sort((x, y) => ((x.entryIdx != null ? x.entryIdx : x.confirmIdx) - (y.entryIdx != null ? y.entryIdx : y.confirmIdx)) || (prioOf(x) - prioOf(y)));
+  let busyUntil = -1, busyOp = null;
+  kept.forEach(op => {
+    if (op.status === 'INVALIDADO') return; // nunca foi posição: não ocupa nem bloqueia
+    const eIdx = op.entryIdx != null ? op.entryIdx : op.confirmIdx;
+    if (eIdx < busyUntil) {
+      op.rawStatus = op.status;
+      op.status = 'NAO_ASSUMIDA';
+      op.blockedBy = busyOp ? busyOp.time : null;
+    } else {
+      busyUntil = op.exitIdx != null ? op.exitIdx : nC - 1;
+      busyOp = op;
+    }
+  });
+  out.ops = kept;
+  out.activeOp = out.ops.find(x => x.status === 'ATIVO') || null;
   return out;
 }
 

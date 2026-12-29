@@ -290,10 +290,11 @@ function updateChart() {
     const takenSpr = new Set(markers.map(m => m.time));
     const chartTimes3 = new Set(c.map(k => t(k)));
     state.chartSprings.ops.slice(-40).forEach(op => {
+      if (op.status === 'NAO_ASSUMIDA') return; // nunca foi posição (v32): só jornal, não marca o gráfico
       const mt = Math.round((op.confirmTime || op.time) / 1000);
       if (!chartTimes3.has(mt) || takenSpr.has(mt)) return;
       takenSpr.add(mt);
-      const col = op.status === 'LUCRO' ? 'rgba(14,203,129,0.95)' : (op.status === 'ATIVO' ? '#F0B90B' : 'rgba(246,70,93,0.85)');
+      const col = op.status === 'LUCRO' ? 'rgba(14,203,129,0.95)' : (op.status === 'ATIVO' ? '#F0B90B' : op.status === 'EXPIRADA' ? 'rgba(148,163,184,0.9)' : 'rgba(246,70,93,0.85)');
       const lbl = op.springKind + (op.subtype === 'SHAKEOUT' ? ' OUT' : op.subtype === 'WICK' ? ' WICK' : '');
       markers.push({ time: mt, position: op.dir === 'LONG' ? 'belowBar' : 'aboveBar', color: col, shape: 'circle', text: lbl });
     });
@@ -540,6 +541,10 @@ function wyckAlertCheck() {
   try { localStorage.setItem('wyck_alerts_v1', JSON.stringify(seen)); } catch (e) {}
   const dirTxt = st.side === 'ACC' ? 'LONG' : 'SHORT';
   const nome = st.side === 'ACC' ? 'SPRING' : 'UPTHRUST';
+  // Disciplina de carteira (v32): com posição assumida em direção oposta neste
+  // TF, o sinal do Hunter fica como contexto no painel — sem alerta contraditório.
+  const oppActive = state.chartSprings && state.chartSprings.ops.find(o2 => o2.status === 'ATIVO' && o2.dir !== dirTxt);
+  if (oppActive && life !== 'POTENCIAL' && life !== 'INVALIDADO') return;
   if (life === 'POTENCIAL') wyckNotify('🧭 ' + nome + ' POTENCIAL — BTCUSDT 1h', 'Preço a ' + plan.springWatch.distAtr + '×ATR da borda de ' + plan.springWatch.edge.toLowerCase() + ' (' + (st.side === 'ACC' ? 'acumulação' : 'distribuição') + ', Fase ' + st.phase + '). Aproximação da zona — ainda NÃO é sinal.', dirTxt);
   else if (life.indexOf('IDENTIFICADO') === 0) wyckNotify('🚨 ' + nome + ' DETECTADO — BTCUSDT 1h', 'Varredura com retorno à faixa (volume ' + (plan.spring ? plan.spring.volRel : '?') + '×). Status: aguardando teste — modalidade A preliminar, risco alto.', dirTxt);
   else if (life.indexOf('COM FORÇA') >= 0) wyckNotify('🚀 ' + nome + ' CONFIRMADO COM FORÇA — possível ' + dirTxt, 'Teste bem-sucedido + SOS/SOW. Plano validado no painel Spring Hunter (modalidades B/C).', dirTxt);
@@ -581,24 +586,38 @@ function renderSpringFeed() {
   try {
     const el = $('wyOpsFeed'); if (!el) return;
     const byTf = {};
-    const put = (tf, op) => { if (op && (!byTf[tf] || op.time > byTf[tf].time)) byTf[tf] = op; };
-    ((state.mtfScan && state.mtfScan.rows) || []).forEach(r => { if (r.lastOp) put(r.tf, Object.assign({ tf: r.tf }, r.lastOp)); });
-    if (state.chartSprings) state.chartSprings.ops.forEach(op => put(state.tf, Object.assign({ tf: state.tf }, op)));
+    const put = (tf, op, minutes) => { if (op && op.status !== 'NAO_ASSUMIDA' && (!byTf[tf] || op.time > byTf[tf].time)) byTf[tf] = Object.assign({}, op, { tf, minutes: minutes || 0 }); };
+    ((state.mtfScan && state.mtfScan.rows) || []).forEach(r => { if (r.lastOp) put(r.tf, r.lastOp, r.minutes); });
+    if (state.chartSprings) state.chartSprings.ops.forEach(op => put(state.tf, op, WYCK_TF_MIN[state.tf] || 60));
     let list = Object.values(byTf);
-    list.sort((x, y) => ((x.status === 'ATIVO' ? 0 : 1) - (y.status === 'ATIVO' ? 0 : 1)) || (y.time - x.time));
+    // UMA operação em foco (v32): apenas uma op ATIVA recebe ênfase operacional
+    // — a do TF do gráfico; sem ela, a do maior TF. ATIVAS de outros TFs
+    // permanecem como vigia (contexto multi-TF), nunca como "operação em foco".
+    const actRows = list.filter(x => x.status === 'ATIVO');
+    const primary = actRows.find(x => x.tf === state.tf) || actRows.slice().sort((a, b2) => ((b2.minutes || 0) - (a.minutes || 0)) || ((b2.time || 0) - (a.time || 0)))[0] || null;
+    const rankOf = x => x === primary ? 0 : x.status === 'ATIVO' ? 1 : 2;
+    list.sort((x, y) => (rankOf(x) - rankOf(y)) || ((y.time || 0) - (x.time || 0)));
     list = list.slice(0, 10);
     if (!list.length) {
       el.innerHTML = '<div class="muted">Nenhum Spring/UTAD recente nos TFs escaneados — a vigia continua a cada candle fechado.</div>';
       return;
     }
-    const stCls = s2 => s2 === 'ATIVO' ? 'st-ativo' : s2 === 'LUCRO' ? 'st-lucro' : 'st-loss';
-    el.innerHTML = list.map(op => `<div class="wy-op-row" data-tf="${op.tf}" data-time="${op.confirmTime || op.time}">
+    const stCls = s2 => s2 === 'ATIVO' ? 'st-ativo' : s2 === 'LUCRO' ? 'st-lucro' : s2 === 'EXPIRADA' ? 'st-vigia' : 'st-loss';
+    const focusHtml = primary
+      ? `<div class="wy-op-focus">Operação em foco: <b>${primary.tf} · ${primary.dir} · ${primary.springKind}</b> — única operação ativa no momento; os demais TFs ficam em vigia.</div>`
+      : '<div class="wy-op-focus">Nenhuma operação ativa nos TFs escaneados — vigia ligada, aguardando candle fechado.</div>';
+    el.innerHTML = focusHtml + list.map(op => {
+      const isPrim = op === primary;
+      const stTxt = op.status + (op.status === 'ATIVO' && !isPrim ? ' · vigia' : '');
+      const stClass = op.status === 'ATIVO' && !isPrim ? 'st-vigia' : stCls(op.status);
+      return `<div class="wy-op-row" data-tf="${op.tf}" data-time="${op.confirmTime || op.time}">
       <span class="wy-op-tf">${op.tf}</span>
       <b>${op.springKind}${op.subtype && op.subtype !== 'CLÁSSICO' ? ' · ' + op.subtype : ''}</b>
       <span class="wy-op-struct">${op.structure}${op.modality === 'A' ? ' · A-prelim' : ''}${op.riskBlocked ? ' · ⚠️ risco >3×ATR' : ''}${op.rsiDiv ? ' · RSI ' + op.rsiDiv.toLowerCase().replace('_', ' ') : ''}</span>
-      <span class="wy-op-status ${stCls(op.status)}">${op.status}${op.r != null ? ' (' + (op.r >= 0 ? '+' : '') + Number(op.r).toFixed(2) + 'R)' : ''}</span>
+      <span class="wy-op-status ${stClass}">${stTxt}${op.r != null ? ' (' + (op.r >= 0 ? '+' : '') + Number(op.r).toFixed(2) + 'R)' : ''}</span>
       <span class="mono wy-op-levels">$${fmtP(op.entry)} → TP3 $${fmtP(op.tp3)} · R:R 1:${op.rr3}${op.rsiAt != null ? ' · RSI ' + op.rsiAt : '' }${op.quality != null ? ' · Q ' + op.quality : ''}</span>
-    </div>`).join('');
+    </div>`;
+    }).join('');
     if (el.querySelectorAll) el.querySelectorAll('.wy-op-row').forEach(row => {
       row.addEventListener('click', () => {
         const tf2 = row.dataset.tf, t2 = +row.dataset.time;
@@ -621,7 +640,9 @@ function renderSpringFeed() {
       const w = opsAll.filter(o => o.status === 'LUCRO').length;
       const l = opsAll.filter(o => o.status === 'PREJUIZO').length;
       const a = opsAll.filter(o => o.status === 'ATIVO').length;
-      stEl.textContent = 'Histórico ' + state.tf + ': ' + opsAll.length + ' ops · ' + w + 'W/' + l + 'L' + (w + l ? ' (W/L ' + (l ? (w / l).toFixed(2) : '∞') + ')' : '') + ' · ' + a + ' ativa(s) no histórico · simulação interna, sem taxas/funding.';
+      const na = opsAll.filter(o => o.status === 'NAO_ASSUMIDA').length;
+      const ex = opsAll.filter(o => o.status === 'EXPIRADA').length;
+      stEl.textContent = 'Histórico ' + state.tf + ': ' + opsAll.length + ' ops · ' + w + 'W/' + l + 'L' + (w + l ? ' (W/L ' + (l ? (w / l).toFixed(2) : '∞') + ')' : '') + ' · ' + a + ' ativa(s)' + (na ? ' · ' + na + ' não assumida(s): posição já ocupada' : '') + (ex ? ' · ' + ex + ' expirada(s) por tempo' : '') + ' · simulação interna, sem taxas/funding.';
     }
   } catch (e) {}
 }

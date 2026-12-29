@@ -132,6 +132,7 @@ function channelFixture() {
   ck('SpringOps: evento aparece uma única vez (dedup canal x avulso)', atEvent.length === 1);
   ck('SpringOps: todas as ops com riskAtr/rsiAt/quality anotados', all.ops.every(o => typeof o.riskAtr === 'number' && typeof o.riskBlocked === 'boolean' && 'rsiAt' in o && 'quality' in o));
   ck('SpringOps: ops ordenadas no tempo', all.ops.every((o, i) => i === 0 || o.time >= all.ops[i - 1].time));
+  ck('SpringOps v32: no máximo 1 ATIVA (disciplina de uma operação por vez)', all.ops.filter(o => o.status === 'ATIVO').length <= 1 && (all.activeOp ? all.activeOp.status === 'ATIVO' : all.ops.every(o => o.status !== 'ATIVO')));
 }
 
 console.log(failures === 0 ? '\nPRO V5.1 (motor): TODOS PASSARAM' : '\nFALHAS: ' + failures);
