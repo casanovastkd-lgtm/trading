@@ -180,5 +180,48 @@ function reaccFixture() {
   const ops = E.wyckSpringOps(R, {});
   ck('REACC: operacao rotulada REACC no feed', ops.ops.some(x => x.structure === 'REACC'));
 }
+// Disciplina de carteira (v32): UMA operação por vez por TF — sinais
+// sobrepostos viram NAO_ASSUMIDA, posição morta expira por tempo.
+function overlapFixture(extraFlat) {
+  const b = mk();
+  b.go(115000, 10, 12);
+  b.go(96000, 48, 12);
+  b.go(101400, 24, 12);
+  b.bar(101600, 100600, 101200, 12);
+  b.go(102800, 10, 12);
+  b.go(101200, 10, 12);
+  b.bar(101400, 100350, 100900, 14);
+  b.go(101100, 6, 11);
+  b.go(100700, 6, 11);
+  b.bar(101200, 100450, 100900, 12);
+  b.go(101900, 8, 12);
+  b.go(101000, 8, 12);
+  b.bar(101100, 100200, 100750, 14);
+  b.go(101050, 6, 11);
+  b.go(100650, 6, 11);
+  b.bar(101100, 100300, 100850, 12);
+  b.go(101700, 8, 12);
+  b.go(100950, 8, 12);
+  b.bar(101000, 100150, 100700, 14);
+  b.go(101000, 12, 11);
+  if (extraFlat) b.go(101000, extraFlat, 11);
+  return b.fin();
+}
+{
+  const out = E.wyckSpringOps(overlapFixture(0), {});
+  const act = out.ops.filter(x => x.status === 'ATIVO');
+  ck('v32: no máximo 1 operação ATIVA por TF mesmo com sinais sobrepostos', act.length <= 1);
+  ck('v32: sinal sobreposto vira NAO_ASSUMIDA (jornal, fora do W/L)', out.ops.some(x => x.status === 'NAO_ASSUMIDA'));
+  ck('v32: NAO_ASSUMIDA preserva o status que teria (rawStatus)', out.ops.filter(x => x.status === 'NAO_ASSUMIDA').every(x => typeof x.rawStatus === 'string' && x.rawStatus !== 'NAO_ASSUMIDA'));
+  ck('v32: activeOp é a única ATIVA (ou null)', out.activeOp ? (out.activeOp.status === 'ATIVO' && act.length === 1 && act[0] === out.activeOp) : act.length === 0);
+  ck('v32: dedup entre motores — mesma direção nunca confirma a <=3 barras', out.ops.every((x, i) => out.ops.every((y, j) => i === j || x.dir !== y.dir || Math.abs((x.confirmIdx != null ? x.confirmIdx : x.entryIdx) - (y.confirmIdx != null ? y.confirmIdx : y.entryIdx)) > 3)));
+  ck('v32: direções conflitantes nunca ficam ATIVAS juntas', !(act.some(x => x.dir === 'LONG') && act.some(x => x.dir === 'SHORT')));
+  const outX = E.wyckSpringOps(overlapFixture(90), {});
+  ck('v32: op sem stop/TP3 expira por tempo (EXPIRADA com R na saída)', outX.ops.some(x => x.status === 'EXPIRADA' && typeof x.r === 'number'));
+  ck('v32: após expirar, o livro segue com <=1 ATIVA', outX.ops.filter(x => x.status === 'ATIVO').length <= 1);
+  const scanX = E.wyckMtfScan({ '1h': overlapFixture(0) }, { withOps: true });
+  ck('v32: scan opsActive <= 1 por TF', scanX.rows[0].opsActive <= 1);
+  ck('v32: scan lastOp nunca é NAO_ASSUMIDA', !scanX.rows[0].lastOp || scanX.rows[0].lastOp.status !== 'NAO_ASSUMIDA');
+}
 console.log(failures ? '\nFALHAS: ' + failures : '\nSPRING OPS (motor): TODOS PASSARAM');
 process.exit(failures ? 1 : 0);
