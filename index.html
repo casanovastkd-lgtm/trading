@@ -59,12 +59,20 @@
   <div class="toolbar card">
     <div class="tf-group" id="tfGroup">
       <button class="tf-btn" data-tf="1m">1m</button>
+      <button class="tf-btn" data-tf="3m">3m</button>
       <button class="tf-btn" data-tf="5m">5m</button>
       <button class="tf-btn" data-tf="15m">15m</button>
       <button class="tf-btn" data-tf="30m">30m</button>
       <button class="tf-btn" data-tf="1h">1h</button>
+      <button class="tf-btn" data-tf="2h">2h</button>
       <button class="tf-btn" data-tf="4h">4h</button>
+      <button class="tf-btn" data-tf="6h">6h</button>
+      <button class="tf-btn" data-tf="8h">8h</button>
+      <button class="tf-btn" data-tf="12h">12h</button>
       <button class="tf-btn" data-tf="1d">1d</button>
+      <button class="tf-btn" data-tf="3d">3d</button>
+      <button class="tf-btn" data-tf="1w">1w</button>
+      <button class="tf-btn" data-tf="1M">1M</button>
     </div>
 
     <div class="sep"></div>
@@ -186,6 +194,52 @@
         <div id="wyCompare" class="muted wy-compare">Comparador C/D/CD: calculando…</div>
       </div>
 
+      <div class="card wyck-card">
+        <div class="label">Spring Hunter · caça a Springs/UTADs (estrutura 1h)</div>
+        <div id="wyHunterStatus" class="wy-hunter-status wy-hs-none">SEM SETUP OPERACIONAL</div>
+        <div id="wyLifeSteps" class="wy-life-steps"></div>
+        <div id="wyMods"></div>
+        <ul id="wyJustify" class="reasons"></ul>
+        <div id="wyInvalidate" class="wy-invalidate"></div>
+        <div id="wySizing" class="wy-sizing mono"></div>
+        <div class="wy-webhook-row">
+          <input id="wyWebhook" type="url" placeholder="Webhook p/ sua ponte (Telegram/n8n) — opcional" />
+          <button class="btn-mini" id="wyWebhookSave" title="Salvar webhook">Salvar</button>
+          <button class="btn-mini" id="wyWebhookTest" title="Enviar ping de teste">Testar</button>
+        </div>
+        <div class="muted wy-note">Paper trading: o sistema analisa, vigia e sugere — nunca executa ordens. A modalidade A é preliminar (risco alto, tracejada); a linha amarela só aparece em modalidade validada (B/C).</div>
+      </div>
+
+      <div class="card">
+        <div class="wy-radar-head">
+          <div class="label">Radar Wyckoff · 15 timeframes</div>
+          <button class="btn-mini" id="wyScanBtn" title="Escanear a estrutura Wyckoff em todos os TFs">⟳ Escanear</button>
+        </div>
+        <div id="wyPredominant" class="wy-predominant">Radar não escaneado ainda.</div>
+        <div id="wyScoreLine" class="muted wy-score-line">Score de confluência: —</div>
+        <div class="wy-radar-wrap">
+          <table class="wy-radar mono">
+            <thead><tr><th>TF</th><th>Condição</th><th>Spring/UTAD</th><th>Último evento</th><th>Tend.</th></tr></thead>
+            <tbody id="wyRadarBody"></tbody>
+          </table>
+        </div>
+        <div id="wyScanNote" class="muted">Clique numa linha para abrir o timeframe no gráfico.</div>
+      </div>
+
+      <div class="card">
+        <div class="label">Liquidez &amp; fluxo (dados observados · Binance pública)</div>
+        <div class="bti-plan mono">
+          <div><span>Open Interest</span><b id="liqOi">—</b></div>
+          <div><span>Funding (8h)</span><b id="liqFunding">—</b></div>
+          <div><span>Long/Short (contas)</span><b id="liqLs">—</b></div>
+          <div><span>CVD taker (1h × 100 barras)</span><b id="liqCvd">—</b></div>
+          <div><span>Liquidações 15m (stream)</span><b id="liqForce">—</b></div>
+          <div><span>Livro de ordens (±0,5%)</span><b id="liqDepth">—</b></div>
+        </div>
+        <div class="muted wy-note">OI, funding e L/S são dados diretos; o CVD é o fluxo taker agregado das velas; liquidações vêm do stream público de force orders. Qualquer leitura sobre “instituições” é inferência do modelo — não fato observado.</div>
+        <button class="btn-mini" id="liqRefreshBtn">⟳ Atualizar liquidez</button>
+      </div>
+
       <div class="card">
         <h3>Confluência</h3>
         <div id="btiTfAlign" class="bti-tfalign mono">1D — · 4H — · 1H —</div>
@@ -289,7 +343,7 @@
 
   <div id="toasts" class="toasts"></div>
 
-  <script src="engine.js?v=25"></script>
-  <script src="app.js?v=25"></script>
+  <script src="engine.js?v=26"></script>
+  <script src="app.js?v=26"></script>
 </body>
 </html>

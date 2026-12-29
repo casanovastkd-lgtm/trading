@@ -381,3 +381,41 @@ body.chart-focus #chart { height: calc(100vh - 310px); min-height: 420px; }
 .wy-events { font-size: 11px; color: #93a4bd; margin: 8px 0; word-break: break-word; }
 .wy-compare { margin-top: 10px; font-size: 12px; line-height: 1.55; }
 .wy-range, .wy-plan { margin-top: 8px; }
+
+/* Wyckoff Hunter v26 — Spring Hunter, Radar MTF e Liquidez */
+.wy-hunter-status { font-size: 15px; font-weight: 800; letter-spacing: .03em; margin: 4px 0 8px; }
+.wy-hs-none { color: #93a4bd; }
+.wy-hs-pot { color: #4db3ff; }
+.wy-hs-form { color: #f0b90b; }
+.wy-hs-valid { color: #0ecb81; }
+.wy-life-steps { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin: 6px 0 10px; }
+.wy-life-step { font-size: 10.5px; font-weight: 700; padding: 3px 8px; border-radius: 999px; background: rgba(148,163,184,.12); color: #8494ab; border: 1px solid rgba(148,163,184,.25); }
+.wy-life-step.done { background: rgba(14,203,129,.16); color: #0ecb81; border-color: rgba(14,203,129,.45); }
+.wy-life-invalid { background: rgba(246,70,93,.16) !important; color: #f6465d !important; border-color: rgba(246,70,93,.5) !important; }
+.wy-life-arrow { color: #8494ab; font-size: 11px; }
+.wy-quality { font-size: 11px; font-weight: 700; color: #f0b90b; margin-left: 6px; }
+.wy-mod { border: 1px solid rgba(148,163,184,.22); border-radius: 8px; padding: 8px 10px; margin: 8px 0; background: rgba(148,163,184,.05); }
+.wy-mod-valid { border-color: rgba(14,203,129,.5); background: rgba(14,203,129,.06); }
+.wy-mod-prelim { border-color: rgba(240,185,11,.5); background: rgba(240,185,11,.05); border-style: dashed; }
+.wy-mod-head { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; font-size: 12.5px; }
+.wy-mod-status { font-size: 10.5px; font-weight: 800; letter-spacing: .04em; color: #93a4bd; }
+.wy-mod-valid .wy-mod-status { color: #0ecb81; }
+.wy-mod-prelim .wy-mod-status { color: #f0b90b; }
+.wy-mod-levels { margin: 6px 0; }
+.wy-mod-levels > div { display: flex; justify-content: space-between; gap: 10px; padding: 2px 0; font-size: 12px; }
+.wy-mod-levels span { color: #93a4bd; }
+.wy-invalidate { font-size: 12px; color: #f2a0ab; line-height: 1.5; margin: 6px 0; }
+.wy-sizing { font-size: 12px; line-height: 1.55; color: #dbe4f0; margin: 6px 0; }
+.wy-webhook-row { display: flex; gap: 6px; margin: 8px 0; }
+.wy-webhook-row input { flex: 1; min-width: 0; background: rgba(148,163,184,.08); border: 1px solid rgba(148,163,184,.3); border-radius: 6px; color: #dbe4f0; padding: 5px 8px; font-size: 12px; }
+.wy-note { font-size: 11px; line-height: 1.5; margin-top: 8px; }
+.wy-radar-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.wy-predominant { font-size: 13px; font-weight: 700; color: #dbe4f0; margin: 6px 0 4px; line-height: 1.5; }
+.wy-score-line { font-size: 11.5px; line-height: 1.55; margin-bottom: 8px; }
+.wy-radar-wrap { overflow-x: auto; }
+.wy-radar { width: 100%; border-collapse: collapse; font-size: 11px; }
+.wy-radar th { text-align: left; color: #8494ab; padding: 4px 6px; border-bottom: 1px solid rgba(148,163,184,.25); font-weight: 700; }
+.wy-radar td { padding: 4px 6px; border-bottom: 1px solid rgba(148,163,184,.1); color: #cbd5e1; white-space: nowrap; }
+.wy-radar-row { cursor: pointer; }
+.wy-radar-row:hover td { background: rgba(240,185,11,.06); }
+.wy-radar-hot td:nth-child(3) { color: #0ecb81; font-weight: 700; }
