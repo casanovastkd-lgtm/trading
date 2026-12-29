@@ -321,20 +321,8 @@ function renderWyckoff() {
       const lastEv = stW.events[stW.events.length - 1];
       set('wyLastEv', lastEv ? lastEv.type + ' · $' + fmtP(lastEv.price) : '—');
       set('wyEvents', stW.events.map(e => e.type).join(' → '));
-      const setups = w.setups || [];
-      const last = setups.length ? setups[setups.length - 1] : null;
-      if (last) {
-        set('wyKind', last.kind + ' · ' + last.dir);
-        set('wyEntry', '$' + fmtP(last.entry) + (last.status === 'ATIVO' ? '' : ' (' + last.status + ')'));
-        set('wyStop', '$' + fmtP(last.stop));
-        set('wyTarget', '$' + fmtP(last.target));
-        set('wyRR', '1:' + Number(last.rr).toFixed(2));
-        set('wyStatus', last.status + (last.r != null ? ' (' + (last.r >= 0 ? '+' : '') + Number(last.r).toFixed(2) + 'R)' : ''));
-      } else {
-        set('wyKind', '—');
-        set('wyEntry', '—'); set('wyStop', '—'); set('wyTarget', '—'); set('wyRR', '—');
-        set('wyStatus', stW.phase === 'A' || stW.phase === 'B' ? 'sem entrada — Fase ' + stW.phase + ' é só contexto' : 'aguardando gatilho (modo ' + mode + ')');
-      }
+      // v36: sem bloco de operação neste painel (duplicava Hunter/Spring Ops
+      // e podia mostrar setup velho ATIVO de outro range).
     }
     const cmp = state.wyckCompare;
     const cmpEl = $('wyCompare');
@@ -721,7 +709,10 @@ function renderHunter() {
     const modHtml = m => {
       const lv = m.levels;
       const cls = m.status.indexOf('VALIDADA') === 0 ? 'valid' : m.status.indexOf('PRELIMINAR') === 0 ? 'prelim' : 'idle';
-      const lvRows = lv ? `<div class="mono wy-mod-levels">
+      // v36: níveis numéricos só em modalidade acionável (VALIDADA/PRELIMINAR).
+      // EXPIRADA/EM FORMAÇÃO/AGUARDANDO mostram só status+nota — sem operação fantasma.
+      const showLv = lv && (m.status.indexOf('VALIDADA') === 0 || m.status.indexOf('PRELIMINAR') === 0);
+      const lvRows = showLv ? `<div class="mono wy-mod-levels">
         <div><span>Entrada</span><b class="${m.status === 'VALIDADA' ? 'wy-yellow' : ''}">${fmt$(lv.entry)}</b></div>
         <div><span>Stop-loss</span><b class="wy-red">${fmt$(lv.stop)}</b></div>
         <div><span>TP1</span><b class="wy-green">${fmt$(lv.tp1)} (R:R 1:${lv.rr1})</b></div>

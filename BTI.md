@@ -839,3 +839,22 @@ simultâneo). O badge de vela em formação continua piscando por desenho
 Evidências: invariantes novas nos harnesses de UI (0 linhas "WYCKOFF ...";
 exatamente 1 conjunto SPRING OP/A PRELIM quando há ATIVA; máx. 1 TP1
 plotado; chip "Operação em foco"). Suíte: 8 arquivos verdes.
+
+## 22. v36 — painel Wyckoff sem operação duplicada; modalidade expirada sem níveis
+
+Relatos pós-v35: mesmo com o gráfico arbitrado, os painéis mostravam a mesma
+operação duas vezes (Wyckoff `SPRING_TEST` com entrada/stop/alvo idênticos aos
+da modalidade B `VALIDADA` do Hunter) e a modalidade A `EXPIRADA` seguia
+exibindo entrada/stop/TP1–TP3 completos, parecendo um plano vigente.
+
+- **Painel Wyckoff vira contexto puro** (remove o bloco Setup Wyckoff/
+  Entrada/Stop/Target/RR/Estado — ids `wyKind`/`wyEntry`/`wyStop`/`wyTarget`/
+  `wyRR`/`wyStatus`): fica a cadeia de eventos, o veredito do range e as
+  estatísticas (setup CD, outcome, RR médio). Um setup antigo `ATIVO` de um
+  range já resolvido não pode mais parecer operação corrente aqui.
+- **Regra de exibição dos níveis do Hunter**: entrada/stop/alvos são
+  renderizados apenas em modalidade acionável (`VALIDADA`/`PRELIMINAR`).
+  `EXPIRADA`, `EM FORMAÇÃO` e `AGUARDANDO LPS` mostram somente status + nota
+  — sem operação fantasma e sem "níveis projetados" invisíveis.
+- A operação acionável aparece uma única vez: na modalidade do Hunter e,
+  quando assumida, como operação em foco do Spring Ops no gráfico.

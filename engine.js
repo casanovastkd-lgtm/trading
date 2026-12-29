@@ -716,7 +716,7 @@ function wyckHunterPlan(candles, opts) {
   } else if (rec && rec.failedIdx == null && rec.testedIdx == null) {
     const entryRef = acc ? st.bot : st.top;
     const stopRef = minRiskStop(entryRef, acc ? rec.extreme - 0.25 * atrAt(rec.confirmIdx) : rec.extreme + 0.25 * atrAt(rec.confirmIdx), rec.confirmIdx);
-    modB.status = 'EM FORMAÇÃO'; modB.note = 'Aguardando teste da zona em até 6 barras, sem undercut e com volume menor. Níveis projetados a partir da borda.';
+    modB.status = 'EM FORMAÇÃO'; modB.note = 'Aguardando teste da zona em até 6 barras, sem undercut e com volume menor — entrada/stop/alvos aparecem só quando validar.';
     modB.levels = wyckLevels(dir, entryRef, stopRef, st, o.zones);
   } else if (rec && rec.failedIdx != null) { modB.status = 'INVALIDADO'; modB.note = 'Spring falhou (' + rec.failReason + ').'; }
   plan.modalities.B = modB;
