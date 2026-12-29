@@ -88,8 +88,10 @@ const A = require(require('path').join(__dirname, '..', 'app.js'));
   check('narrativa do Composite Man no painel', /acumulação/i.test(nar) && nar.length > 80);
   const evTxt = els.get('wyEvents') ? els.get('wyEvents').textContent : '';
   check('cadeia de eventos inclui SC e SPRING', evTxt.includes('SC') && evTxt.includes('SPRING'));
-  const kindTxt = els.get('wyKind') ? els.get('wyKind').textContent : '';
-  check('setup CD = primeiro gatilho (SPRING_TEST)', kindTxt.includes('SPRING_TEST'));
+  const lastSetupNow = A.state.wyck && A.state.wyck.setups.length ? A.state.wyck.setups[A.state.wyck.setups.length - 1] : null;
+  check('setup CD = primeiro gatilho (SPRING_TEST) no motor', !!lastSetupNow && lastSetupNow.kind.includes('SPRING_TEST'));
+  const kindEl = els.get('wyKind');
+  check('v36: painel Wyckoff sem bloco de operação duplicado', !kindEl || !kindEl.textContent);
   const cmpTxt = els.get('wyCompare') ? els.get('wyCompare').innerHTML : '';
   check('comparador C/D/CD renderizado', cmpTxt.includes('Spring/UTAD testado') && cmpTxt.includes('LPS/LPSY'));
   // gráfico: bordas do range
@@ -111,8 +113,8 @@ const A = require(require('path').join(__dirname, '..', 'app.js'));
   if (btnD && btnD._h && btnD._h.click) {
     btnD._h.click();
     await new Promise(r => setTimeout(r, 150));
-    const kindD = els.get('wyKind') ? els.get('wyKind').textContent : '';
-    check('modo D: gatilho vira LPS', kindD.includes('LPS'));
+    const lastD = A.state.wyck && A.state.wyck.setups.length ? A.state.wyck.setups[A.state.wyck.setups.length - 1] : null;
+    check('modo D: gatilho vira LPS', !!lastD && lastD.kind.includes('LPS'));
     check('modo D: botão marcado ativo', btnD.classList.contains('on'));
   }
   console.log(failures === 0 ? '\nWYCKOFF UI: TODOS PASSARAM' : '\nFALHAS: ' + failures);

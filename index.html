@@ -13,7 +13,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="styles.css?v=32" />
+  <link rel="stylesheet" href="styles.css?v=36" />
 </head>
 <body>
   <noscript><div style="padding:16px;margin:16px;background:#3a2b00;border:1px solid #F0B90B;border-radius:8px;color:#ffd75e;font-family:system-ui,sans-serif">🎯 O Wyckoff Hunter AI precisa de JavaScript para buscar os dados da Binance e analisar a estrutura de Wyckoff. Ative o JavaScript e recarregue a página.</div></noscript>
@@ -133,14 +133,7 @@
           <div><span>Evento recente</span><b id="wyLastEv">—</b></div>
         </div>
         <div id="wyEvents" class="wy-events mono">—</div>
-        <div class="wy-plan-grid mono wy-plan">
-          <div><span>Setup Wyckoff</span><b id="wyKind">—</b></div>
-          <div><span>Entrada</span><b id="wyEntry" class="wy-yellow">—</b></div>
-          <div><span>Stop-loss</span><b id="wyStop" class="wy-red">—</b></div>
-          <div><span>Take-profit</span><b id="wyTarget" class="wy-green">—</b></div>
-          <div><span>Risco/retorno</span><b id="wyRR">—</b></div>
-          <div><span>Estado</span><b id="wyStatus">—</b></div>
-        </div>
+        <div class="muted wy-note">Este painel é só contexto (estrutura/fases). A operação — entrada, stop e alvos — é apresentada uma única vez: no Spring Hunter abaixo e no gráfico como operação em foco do Spring Ops.</div>
         <div id="wyCompare" class="muted wy-compare">Comparador C/D/CD: calculando sobre o histórico do TF…</div>
       </div>
 
@@ -209,7 +202,7 @@
 
   <div id="toasts" class="toasts"></div>
 
-  <script src="engine.js?v=32"></script>
-  <script src="app.js?v=32"></script>
+  <script src="engine.js?v=36"></script>
+  <script src="app.js?v=36"></script>
 </body>
 </html>

@@ -94,6 +94,8 @@ const A = require(require('path').join(__dirname, '..', 'app.js'));
   check('Hunter: stepper com COM FORÇA + qualidade', life.includes('COM FORÇA') && /qualidade \d+\/100/.test(life));
   const mods = els.get('wyMods') ? els.get('wyMods').innerHTML : '';
   check('Hunter: modalidades A/B/C com TP1 e TP3', mods.includes('B · Confirmada') && mods.includes('TP1') && mods.includes('TP3') && mods.includes('C · Conservadora'));
+  const aSeg = mods.slice(mods.indexOf('A · Antecipada'), mods.indexOf('B · Confirmada'));
+  check('v36: A EXPIRADA não exibe níveis (sem operação fantasma)', aSeg.length > 0 && !aSeg.includes('Entrada'));
   check('Hunter: justificativa factual', /Spring/.test(els.get('wyJustify') ? els.get('wyJustify').innerHTML : ''));
   check('Hunter: invalidação textual', /Fechamento abaixo/.test((els.get('wyInvalidate') || {}).textContent || ''));
   check('gráfico: INVAL SPRING tracejada', priceLines.some(l => /^INVAL SPRING/.test(l.title || '')));
@@ -123,7 +125,8 @@ const A = require(require('path').join(__dirname, '..', 'app.js'));
   check('webhook: teste não quebra', true);
   const btnD = els.get('wyModeD');
   if (btnD && btnD._h && btnD._h.click) { btnD._h.click(); await new Promise(r => setTimeout(r, 150)); }
-  check('v25: modo D troca gatilho p/ LPS', ((els.get('wyKind') || {}).textContent || '').includes('LPS'));
+  const lastD2 = A.state.wyck && A.state.wyck.setups.length ? A.state.wyck.setups[A.state.wyck.setups.length - 1] : null;
+  check('v25: modo D troca gatilho p/ LPS', !!lastD2 && lastD2.kind.includes('LPS'));
   console.log(failures === 0 ? '\nWYCKOFF HUNTER UI: TODOS PASSARAM' : '\nFALHAS: ' + failures);
   process.exit(failures ? 1 : 0);
 })().catch(e => { console.error('ERRO SIMULAÇÃO HUNTER:', e); process.exit(1); });
